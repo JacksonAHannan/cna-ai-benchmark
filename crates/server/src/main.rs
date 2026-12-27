@@ -30,7 +30,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use tokio::sync::{broadcast, mpsc, Notify};
+use tokio::sync::{broadcast, mpsc, watch, Notify};
 use tower_http::services::{ServeDir, ServeFile};
 use tournament::{Entrant, GameStatus, Tournament};
 
@@ -83,6 +83,7 @@ enum WsMessage {
         turns: u32,
         illegal_allied: u32,
         illegal_axis: u32,
+        cancelled: bool,
     },
     /// The live driver is waiting at the start of a week, a stage, or before an
     /// individual plan submission depending on how the viewer stepped.
@@ -92,6 +93,7 @@ enum WsMessage {
         waiting: bool,
         running: bool,
         finished: bool,
+        cancelled: bool,
     },
     /// One player's submitted plan, streamed live so the broadcast can show what
     /// each side is doing without waiting for the record to be written.
@@ -666,6 +668,7 @@ struct ControlStatus {
     waiting: bool,
     running: bool,
     finished: bool,
+    cancelled: bool,
 }
 
 #[derive(Clone)]
@@ -682,6 +685,8 @@ struct ControlInner {
     last: (u32, u8),
     step: Option<StepRequest>,
     last_status: Option<ControlStatus>,
+    /// The driver has left its loop, so there is nothing left to cancel.
+    closed: bool,
 }
 
 /// The pause gate a live driver asks before every plan submission. Only this
@@ -689,6 +694,7 @@ struct ControlInner {
 struct GameControl {
     inner: Mutex<ControlInner>,
     notify: Notify,
+    cancel: watch::Sender<bool>,
     out: mpsc::UnboundedSender<WsMessage>,
 }
 
@@ -702,13 +708,15 @@ impl GameControl {
                 last: (1, 1),
                 step: None,
                 last_status: None,
+                closed: false,
             }),
             notify: Notify::new(),
+            cancel: watch::Sender::new(false),
             out,
         }
     }
 
-    fn status_from(inner: &ControlInner) -> ControlStatus {
+    fn status_from(&self, inner: &ControlInner) -> ControlStatus {
         let (turn, stage) = inner.waiting.unwrap_or(inner.last);
         ControlStatus {
             turn,
@@ -716,16 +724,17 @@ impl GameControl {
             waiting: inner.waiting.is_some(),
             running: inner.running,
             finished: inner.finished,
+            cancelled: *self.cancel.borrow(),
         }
     }
 
     fn status(&self) -> ControlStatus {
-        Self::status_from(&self.inner.lock())
+        self.status_from(&self.inner.lock())
     }
 
     fn broadcast_status(&self) {
         let mut inner = self.inner.lock();
-        let status = Self::status_from(&inner);
+        let status = self.status_from(&inner);
         if inner.last_status.as_ref() == Some(&status) {
             return;
         }
@@ -736,7 +745,26 @@ impl GameControl {
             waiting: status.waiting,
             running: status.running,
             finished: status.finished,
+            cancelled: status.cancelled,
         });
+    }
+
+    /// Stop the game for good. False once it has already played out.
+    fn cancel(&self) -> bool {
+        let mut inner = self.inner.lock();
+        if *self.cancel.borrow() {
+            return true;
+        }
+        if inner.closed || inner.finished {
+            return false;
+        }
+        self.cancel.send_replace(true);
+        inner.running = false;
+        inner.step = None;
+        inner.waiting = None;
+        drop(inner);
+        self.broadcast_status();
+        true
     }
 
     fn play(&self) {
@@ -780,6 +808,18 @@ impl GameControl {
 
 #[async_trait::async_trait]
 impl TurnGate for GameControl {
+    async fn cancelled(&self) {
+        // The sender lives as long as this control, so this only returns once
+        // the flag is set.
+        let _ = self.cancel.subscribe().wait_for(|cancelled| *cancelled).await;
+    }
+
+    fn close(&self) -> bool {
+        let mut inner = self.inner.lock();
+        inner.closed = true;
+        *self.cancel.borrow()
+    }
+
     async fn before_plan(&self, turn: u32, stage: u8) {
         let point = (turn, stage);
         loop {
@@ -1016,7 +1056,7 @@ struct AppState {
     replay_cache: ReplayCache,
     tournaments: Arc<Mutex<Vec<Tournament>>>,
     /// Tournaments with a runner task, and whether it was told to stop.
-    runners: Arc<Mutex<HashMap<u64, bool>>>,
+    runners: Arc<Mutex<HashMap<u64, Runner>>>,
 }
 
 /// Replay facts by file name, kept while the file's time and size are unchanged:
@@ -1276,8 +1316,8 @@ async fn start_game(
 struct LaunchedGame {
     id: u64,
     control: Arc<GameControl>,
-    /// Ends once the game's record is on disk.
-    task: tokio::task::JoinHandle<()>,
+    /// Ends once the game's record is on disk; true if it was cancelled.
+    task: tokio::task::JoinHandle<bool>,
     body: Value,
 }
 
@@ -1414,10 +1454,12 @@ fn launch_game(
             turns: stats.turns,
             illegal_allied: stats.illegal_allied,
             illegal_axis: stats.illegal_axis,
+            cancelled: record.cancelled,
         });
-        if used_memory {
+        if used_memory && !record.cancelled {
             post_league(memory_url.as_deref(), &record).await;
         }
+        record.cancelled
     });
 
     Ok(LaunchedGame {
@@ -1434,6 +1476,16 @@ fn launch_game(
 }
 
 // ---- tournaments ----
+
+/// What a tournament's runner has been asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Runner {
+    Playing,
+    /// Start no more games.
+    Finishing,
+    /// Start no more games, and the live ones are being cancelled.
+    Cancelling,
+}
 
 fn tournaments_dir() -> PathBuf {
     games_dir().join("tournaments")
@@ -1459,7 +1511,7 @@ fn tournament_json(app: &AppState, tournament: &Tournament) -> Value {
     drop(games);
     let runner = app.runners.lock().get(&tournament.id).copied();
     out["running"] = json!(runner.is_some());
-    out["stopping"] = json!(runner == Some(true));
+    out["stopping"] = json!(runner.is_some_and(|r| r != Runner::Playing));
     out["finished"] = json!(tournament.finished());
     out
 }
@@ -1543,7 +1595,7 @@ fn claim_runner(app: &AppState, id: u64) -> Result<(), (StatusCode, Json<Value>)
             "another tournament is still running",
         ));
     }
-    runners.insert(id, false);
+    runners.insert(id, Runner::Playing);
     Ok(())
 }
 
@@ -1553,12 +1605,42 @@ async fn stop_tournament(
     State(app): State<AppState>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     match app.runners.lock().get_mut(&id) {
-        Some(stop) => {
-            *stop = true;
+        Some(runner) => {
+            if *runner == Runner::Playing {
+                *runner = Runner::Finishing;
+            }
             Ok(Json(json!({ "ok": true })))
         }
         None => Err(game_error(StatusCode::CONFLICT, "that tournament is not running")),
     }
+}
+
+/// Start no more games and cancel the ones being played. Their pairings are
+/// queued again, so resuming plays them from the start.
+async fn cancel_tournament(
+    Path(id): Path<u64>,
+    State(app): State<AppState>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    // Set before reading the live games: the runner does the reverse, so a game
+    // it is launching right now is cancelled by one of us.
+    match app.runners.lock().get_mut(&id) {
+        Some(runner) => *runner = Runner::Cancelling,
+        None => return Err(game_error(StatusCode::CONFLICT, "that tournament is not running")),
+    }
+    let live: Vec<u64> = app
+        .tournaments
+        .lock()
+        .iter()
+        .filter(|t| t.id == id)
+        .flat_map(|t| &t.games)
+        .filter(|game| game.status == GameStatus::Live)
+        .filter_map(|game| game.game_id)
+        .collect();
+    let games = app.games.lock();
+    for entry in live.iter().filter_map(|game| games.get(game)) {
+        entry.control.cancel();
+    }
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn resume_tournament(
@@ -1566,8 +1648,8 @@ async fn resume_tournament(
     State(app): State<AppState>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     // Told to stop but still finishing its games: just carry on.
-    if let Some(stop) = app.runners.lock().get_mut(&id) {
-        *stop = false;
+    if let Some(runner) = app.runners.lock().get_mut(&id) {
+        *runner = Runner::Playing;
         return Ok(Json(json!({ "ok": true })));
     }
     match app.tournaments.lock().iter().find(|t| t.id == id) {
@@ -1601,7 +1683,7 @@ async fn run_tournament(app: AppState, id: u64) {
     let mut playing = tokio::task::JoinSet::new();
     loop {
         // Fill every free slot, unless the viewer asked to stop.
-        while app.runners.lock().get(&id) == Some(&false) {
+        while app.runners.lock().get(&id) == Some(&Runner::Playing) {
             let picked = update_tournament(&app, id, |t| {
                 let index = t.next_game()?;
                 t.games[index].status = GameStatus::Live;
@@ -1612,8 +1694,12 @@ async fn run_tournament(app: AppState, id: u64) {
             match launch_pairing(&app, &tournament, index) {
                 Ok(game) => {
                     update_tournament(&app, id, |t| t.games[index].game_id = Some(game.id));
-                    game.control.play();
-                    playing.spawn(async move { (index, game.id, game.task.await.is_ok()) });
+                    if app.runners.lock().get(&id) == Some(&Runner::Cancelling) {
+                        game.control.cancel();
+                    } else {
+                        game.control.play();
+                    }
+                    playing.spawn(async move { (index, game.id, game.task.await) });
                 }
                 Err(error) => {
                     update_tournament(&app, id, |t| {
@@ -1632,15 +1718,19 @@ async fn run_tournament(app: AppState, id: u64) {
                 .iter()
                 .any(|t| t.id == id && t.next_game().is_some());
             let mut runners = app.runners.lock();
-            if more && runners.get(&id) == Some(&false) {
+            if more && runners.get(&id) == Some(&Runner::Playing) {
                 continue;
             }
             runners.remove(&id);
             return;
         };
-        let Ok((index, game_id, ok)) = finished else { continue };
+        let Ok((index, game_id, ended)) = finished else { continue };
+        if matches!(ended, Ok(true)) {
+            update_tournament(&app, id, |t| t.requeue(index));
+            continue;
+        }
         let file = format!("live_{game_id}.json");
-        let facts = ok.then(|| replay_facts(&app.replay_cache, &file)).flatten();
+        let facts = ended.is_ok().then(|| replay_facts(&app.replay_cache, &file)).flatten();
         update_tournament(&app, id, |t| {
             let game = &mut t.games[index];
             let Some(facts) = facts else {
@@ -2094,6 +2184,7 @@ async fn list_games(State(app): State<AppState>) -> Json<Value> {
                 "waiting": status.waiting,
                 "running": status.running,
                 "finished": status.finished,
+                "cancelled": status.cancelled,
             })
         })
         .collect();
@@ -2118,6 +2209,16 @@ async fn pause_game(Path(id): Path<u64>, State(app): State<AppState>) -> Respons
             entry.control.pause();
             Json(json!({ "ok": true })).into_response()
         }
+        None => game_error(StatusCode::NOT_FOUND, format!("game {id} not found")).into_response(),
+    }
+}
+
+/// End a game now, running or paused. Its record is kept, marked cancelled.
+async fn cancel_game(Path(id): Path<u64>, State(app): State<AppState>) -> Response {
+    let entry = app.games.lock().get(&id).cloned();
+    match entry {
+        Some(entry) if entry.control.cancel() => Json(json!({ "ok": true })).into_response(),
+        Some(_) => game_error(StatusCode::CONFLICT, format!("game {id} has already finished")).into_response(),
         None => game_error(StatusCode::NOT_FOUND, format!("game {id} not found")).into_response(),
     }
 }
@@ -2186,6 +2287,7 @@ async fn serve_game(mut socket: WebSocket, entry: Arc<GameEntry>) {
         waiting: status.waiting,
         running: status.running,
         finished: status.finished,
+        cancelled: status.cancelled,
     };
     if socket.send(to_text(&control)).await.is_err() {
         return;
@@ -2317,6 +2419,7 @@ fn record_facts(record: &Value) -> Value {
         "allied": seat("allied", "Allied"),
         "axis": seat("axis", "Axis"),
         "winner": record["winner"],
+        "cancelled": record["cancelled"].as_bool().unwrap_or(false),
         "reason": outcome["reason"],
         "allied_score": outcome["allied_score"].as_i64().unwrap_or(0),
         "axis_score": outcome["axis_score"].as_i64().unwrap_or(0),
@@ -2483,6 +2586,7 @@ async fn serve_replay(mut socket: WebSocket, file: String) {
         turns: record["turns"].as_u64().unwrap_or(0) as u32,
         illegal_allied: record["illegal_allied"].as_u64().unwrap_or(0) as u32,
         illegal_axis: record["illegal_axis"].as_u64().unwrap_or(0) as u32,
+        cancelled: record["cancelled"].as_bool().unwrap_or(false),
     });
     let _ = socket.send(done).await;
 }
@@ -2552,8 +2656,10 @@ async fn main() {
         .route("/api/games/:id/play", post(play_game))
         .route("/api/games/:id/pause", post(pause_game))
         .route("/api/games/:id/step", post(step_game))
+        .route("/api/games/:id/cancel", post(cancel_game))
         .route("/api/tournaments", get(list_tournaments).post(create_tournament))
         .route("/api/tournaments/:id/stop", post(stop_tournament))
+        .route("/api/tournaments/:id/cancel", post(cancel_tournament))
         .route("/api/tournaments/:id/resume", post(resume_tournament))
         .route("/api/board", get(board))
         .route("/api/replays", get(list_replays))
@@ -2700,6 +2806,27 @@ mod tests {
         .unwrap();
         assert!(!task.is_finished());
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn cancelling_wakes_a_parked_game_and_is_too_late_once_it_closed() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let control = Arc::new(GameControl::new(tx.clone()));
+        let gate = control.clone();
+        let task = tokio::spawn(async move { gate.cancelled().await });
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished());
+        assert!(control.cancel());
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(control.status().cancelled);
+        assert!(control.close());
+
+        let finished = GameControl::new(tx);
+        assert!(!finished.close());
+        assert!(!finished.cancel());
     }
 
     #[test]

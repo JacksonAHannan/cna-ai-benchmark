@@ -52,6 +52,17 @@ export function vectorIndexes(dim: number): string[] {
  * the extractor drew from it. Facts sharing a `slot` supersede their predecessor
  * instead of overwriting it (see `SUPERSEDE` below).
  */
+/**
+ * A forgotten session: what was derived from its episodes, the episodes, the
+ * session, then any entity nothing else mentions.
+ */
+export const FORGET_SESSION = [
+  `MATCH (x)-[:FROM]->(ep:Episode) WHERE ep.session = $id DETACH DELETE x`,
+  `MATCH (ep:Episode) WHERE ep.session = $id DETACH DELETE ep`,
+  `MATCH (s:Session {id: $id}) DETACH DELETE s`,
+  `MATCH (e:Entity) WHERE NOT EXISTS { MATCH (e)--() } DELETE e`,
+];
+
 /** A session exists as soon as anything is written to it. */
 export const ENSURE_SESSION = `
 MERGE (s:Session {id: $id})

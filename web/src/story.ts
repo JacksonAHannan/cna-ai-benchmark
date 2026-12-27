@@ -99,6 +99,7 @@ export interface RecordDecision {
 }
 
 export interface RecordFile {
+  cancelled?: boolean;
   turns?: number;
   horizon?: number;
   winner?: Side | null;

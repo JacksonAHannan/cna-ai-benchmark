@@ -205,7 +205,7 @@ export default function Tournament({ id }: { id: string | null }) {
   const done = t.games.filter((g) => g.status === 'done');
   const tally = (winner: TournamentGame['winner']): number => done.filter((g) => g.winner === winner).length;
   const others = (all ?? []).filter((x) => x !== t).reverse();
-  const act = async (verb: 'stop' | 'resume'): Promise<void> => {
+  const act = async (verb: 'stop' | 'cancel' | 'resume'): Promise<void> => {
     setBusy(true);
     setFailure('');
     try {
@@ -230,6 +230,17 @@ export default function Tournament({ id }: { id: string | null }) {
           {t.running && !t.stopping && (
             <button className="quiet" disabled={busy} onClick={() => void act('stop')}>
               Stop after these games
+            </button>
+          )}
+          {t.running && (
+            <button
+              className="quiet"
+              disabled={busy}
+              onClick={() => {
+                if (window.confirm('Stop now? Games being played are cancelled and start over if you resume.')) void act('cancel');
+              }}
+            >
+              Stop now
             </button>
           )}
           {!t.running && !t.finished && (

@@ -35,6 +35,7 @@ export interface GameRow {
   waiting: boolean;
   running: boolean;
   finished: boolean;
+  cancelled: boolean;
 }
 
 export interface Seat {
@@ -51,6 +52,8 @@ export interface ReplayRow {
   allied: Seat;
   axis: Seat;
   winner: Side | null;
+  /** Stopped by the viewer; counts for nothing. */
+  cancelled?: boolean;
   reason: string;
   allied_score: number;
   axis_score: number;
@@ -167,6 +170,7 @@ export interface GameSource {
   /** Everything the server said about the units, by week. Live games only. */
   details: Map<number, Unit[]>;
   finished: boolean;
+  cancelled: boolean;
   /** The saved record, once there is one. */
   file: string | null;
   control: ControlInfo | null;
@@ -187,7 +191,7 @@ const KEPT_CALLS = 8;
 const UNNAMED: Record<Side, string> = { Axis: 'Axis', Allied: 'Allied' };
 
 export function useReplay(file: string | null): GameSource {
-  const [loaded, setLoaded] = useState<{ file: string; campaign: Campaign; names: Record<Side, string> } | null>(null);
+  const [loaded, setLoaded] = useState<{ file: string; campaign: Campaign; names: Record<Side, string>; cancelled: boolean } | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     setError('');
@@ -201,6 +205,7 @@ export function useReplay(file: string | null): GameSource {
           file,
           campaign: buildCampaign(sceneOf(board), record),
           names: { Axis: board.axis, Allied: board.allied },
+          cancelled: record.cancelled ?? false,
         });
       },
       (reason) => alive && setError(messageOf(reason)),
@@ -216,6 +221,7 @@ export function useReplay(file: string | null): GameSource {
     error,
     details: NO_DETAILS,
     finished: true,
+    cancelled: current?.cancelled ?? false,
     file,
     control: null,
     planning: null,
@@ -236,7 +242,7 @@ interface LiveState {
   usage: Record<Side, SeatUsage> | null;
   /** When the game last moved, as far as this page saw. */
   since: number;
-  done: { winner: Side | null; turns: number } | null;
+  done: { winner: Side | null; turns: number; cancelled: boolean } | null;
 }
 
 /** The calls with one more piece: a new call, more of the last part, or a new part. */
@@ -317,6 +323,7 @@ export function useLiveGame(id: number | null): GameSource {
               waiting: msg.waiting,
               running: msg.running,
               finished: msg.finished,
+              cancelled: msg.cancelled,
             };
             break;
           case 'transcript':
@@ -329,7 +336,7 @@ export function useLiveGame(id: number | null): GameSource {
             live.calls = withThought(live.calls, msg);
             break;
           case 'done':
-            live.done = { winner: msg.winner, turns: msg.turns };
+            live.done = { winner: msg.winner, turns: msg.turns, cancelled: msg.cancelled };
             break;
           case 'error':
             closed = true;
@@ -376,6 +383,7 @@ export function useLiveGame(id: number | null): GameSource {
     error,
     details: live?.details ?? NO_DETAILS,
     finished,
+    cancelled: Boolean(done?.cancelled || live?.control?.cancelled),
     file: finished && id != null ? `live_${id}.json` : null,
     control,
     planning: live?.active && control && !control.waiting && !finished ? { side: live.active, since: live.since } : null,

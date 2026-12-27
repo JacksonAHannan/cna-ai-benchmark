@@ -420,6 +420,13 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         });
         return send(response, 200, reflection);
       }
+      case 'POST forget': {
+        const body = await jsonBody(request);
+        const session = stringOr(body.session);
+        if (!session) return send(response, 400, { error: 'session is required' });
+        brain.forgetSession(session);
+        return send(response, 200, { ok: true });
+      }
       case 'POST end': {
         const body = await jsonBody(request);
         const session = stringOr(body.session);

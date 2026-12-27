@@ -16,6 +16,34 @@ use std::sync::Arc;
 #[async_trait::async_trait]
 pub trait TurnGate: Send + Sync {
     async fn before_plan(&self, turn: u32, stage: u8);
+
+    /// Resolves once the game has been cancelled. The driver drops whatever it
+    /// is waiting for, a model call included.
+    async fn cancelled(&self) {
+        std::future::pending::<()>().await
+    }
+
+    /// The driver has left the game loop. Returns whether the game was
+    /// cancelled; a cancellation that arrives after this is too late.
+    fn close(&self) -> bool {
+        false
+    }
+}
+
+/// `future`'s answer, or `None` if the game was cancelled first. A cancelled
+/// game never polls `future`, so no new call starts.
+async fn unless_cancelled<T>(
+    gate: &Option<Arc<dyn TurnGate>>,
+    future: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let Some(gate) = gate else {
+        return Some(future.await);
+    };
+    tokio::select! {
+        biased;
+        _ = gate.cancelled() => None,
+        output = future => Some(output),
+    }
 }
 
 /// Max plan submissions per side per turn (a plan is a batch of actions).
@@ -112,6 +140,8 @@ pub struct RunResult {
     pub state: GameState,
     /// Per-player memory activity, empty when no player had memory on.
     pub memory: Vec<crate::memory::PlayerMemory>,
+    /// The game was stopped before it ended.
+    pub cancelled: bool,
 }
 
 impl RunResult {
@@ -137,6 +167,7 @@ impl RunResult {
             final_state_hash,
             memory: self.memory,
             usage: None,
+            cancelled: self.cancelled,
         }
     }
 }
@@ -329,7 +360,7 @@ pub async fn run_streaming_with_control(
     let mut paths_computed = 0u32;
     let mut seq = 0u64;
 
-    while !state.is_over() {
+    'game: while !state.is_over() {
         let side = state.active;
         let agent: &dyn Agent = if side == Side::Allied {
             allied.as_ref()
@@ -346,7 +377,12 @@ pub async fn run_streaming_with_control(
             }
 
             if let Some(gate) = &gate {
-                gate.before_plan(state.turn, state.stage).await;
+                if unless_cancelled(&Some(gate.clone()), gate.before_plan(state.turn, state.stage))
+                    .await
+                    .is_none()
+                {
+                    break 'game;
+                }
             }
 
             let obs = state.observation(side);
@@ -361,23 +397,25 @@ pub async fn run_streaming_with_control(
             // is a lost turn, not a decision, so ask once more before recording it
             // - over 111 turns a flaky gateway otherwise fills the record with
             // endTurns and the game measures nothing.
-            let mut attempt = agent.act_with_context(&obs, feedback.as_ref(), None).await;
-            let retry = match &attempt {
-                // An empty array under load is the gateway shedding work, not the
-                // model declining: back off before asking again.
-                Ok(plan) if plan.is_empty() => Some(EMPTY_PLAN_NUDGE),
-                // Malformed JSON is the same kind of accident - a note with a raw
-                // newline in it, a truncated array - and the same cure: ask once
-                // more, saying what was wrong, instead of losing the turn.
-                Err(e) if e.is_parse_error() => Some(MALFORMED_PLAN_NUDGE),
-                _ => None,
-            };
-            if let Some(nudge) = retry {
+            let asked = unless_cancelled(&gate, async {
+                let attempt = agent.act_with_context(&obs, feedback.as_ref(), None).await;
+                let nudge = match &attempt {
+                    // An empty array under load is the gateway shedding work, not the
+                    // model declining: back off before asking again.
+                    Ok(plan) if plan.is_empty() => EMPTY_PLAN_NUDGE,
+                    // Malformed JSON is the same kind of accident - a note with a raw
+                    // newline in it, a truncated array - and the same cure: ask once
+                    // more, saying what was wrong, instead of losing the turn.
+                    Err(e) if e.is_parse_error() => MALFORMED_PLAN_NUDGE,
+                    _ => return attempt,
+                };
                 tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                attempt = agent
+                agent
                     .act_with_context(&obs, feedback.as_ref(), Some(nudge))
-                    .await;
-            }
+                    .await
+            })
+            .await;
+            let Some(attempt) = asked else { break 'game };
             let plan = match attempt {
                 Ok(p) if !p.is_empty() => p,
                 Ok(_) => {
@@ -483,7 +521,9 @@ pub async fn run_streaming_with_control(
             seq += 1;
         }
 
-        if state.turn != memory_turn {
+        // Not once the game is over: nothing may be awaited between the last
+        // move and closing the gate, or a finished game could still be cancelled.
+        if state.turn != memory_turn && !state.is_over() {
             for recorder in memory {
                 recorder.flush().await;
             }
@@ -491,14 +531,23 @@ pub async fn run_streaming_with_control(
         }
     }
 
-    let outcome = summarise(&sink.decisions, state.winner, state.turn);
-    let mut reflections = Vec::new();
-    for recorder in memory {
-        recorder.flush().await;
-        reflections.push(recorder.finish(&outcome, state.turn).await);
+    // Closed even when the game is over, so the control takes no more cancels.
+    let cancelled = gate.as_ref().is_some_and(|gate| gate.close()) && !state.is_over();
+    if cancelled {
+        // A cancelled game is not something a player remembers.
+        for recorder in memory {
+            recorder.discard().await;
+        }
+    } else {
+        let outcome = summarise(&sink.decisions, state.winner, state.turn);
+        for recorder in memory {
+            recorder.flush().await;
+            recorder.finish(&outcome, state.turn).await;
+        }
     }
 
     RunResult {
+        cancelled,
         stats: GameStats {
             winner: state.winner,
             turns: state.turn,
@@ -762,6 +811,7 @@ pub async fn run_streaming_team(
     }
 
     RunResult {
+        cancelled: false,
         stats: GameStats {
             winner: state.winner,
             turns: state.turn,

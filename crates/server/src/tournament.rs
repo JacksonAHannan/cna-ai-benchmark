@@ -48,6 +48,9 @@ pub struct Pairing {
     pub turns: u64,
     #[serde(default)]
     pub error: Option<String>,
+    /// Times its game was cancelled. It waits behind the pairings cancelled less.
+    #[serde(default)]
+    pub requeued: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +83,7 @@ pub fn schedule(players: usize, both_sides: bool) -> Vec<Pairing> {
                     allied_score: 0,
                     turns: 0,
                     error: None,
+                    requeued: 0,
                 });
             }
         }
@@ -99,11 +103,24 @@ impl Tournament {
             return None;
         }
         let busy: HashSet<usize> = live.iter().flat_map(|game| [game.axis, game.allied]).collect();
-        self.games.iter().position(|game| {
-            game.status == GameStatus::Next
-                && !busy.contains(&game.axis)
-                && !busy.contains(&game.allied)
-        })
+        self.games
+            .iter()
+            .enumerate()
+            .filter(|(_, game)| {
+                game.status == GameStatus::Next
+                    && !busy.contains(&game.axis)
+                    && !busy.contains(&game.allied)
+            })
+            .min_by_key(|(_, game)| game.requeued)
+            .map(|(index, _)| index)
+    }
+
+    /// Put a cancelled game's pairing back, to be played again later.
+    pub fn requeue(&mut self, index: usize) {
+        let game = &mut self.games[index];
+        game.status = GameStatus::Next;
+        game.game_id = None;
+        game.requeued += 1;
     }
 
     pub fn finished(&self) -> bool {
@@ -206,6 +223,20 @@ mod tests {
             .collect();
         assert_eq!(live.len(), PARALLEL_GAMES * 2);
         assert_eq!(live.iter().collect::<HashSet<_>>().len(), live.len());
+    }
+
+    #[test]
+    fn a_cancelled_pairing_waits_behind_the_others() {
+        let mut t = tournament(3, false);
+        t.games[0].status = GameStatus::Live;
+        t.games[0].game_id = Some(1);
+        t.requeue(0);
+        assert_eq!(t.games[0].status, GameStatus::Next);
+        assert_eq!(t.games[0].game_id, None);
+        assert_eq!(t.next_game(), Some(1));
+        t.games[1].status = GameStatus::Done;
+        t.games[2].status = GameStatus::Done;
+        assert_eq!(t.next_game(), Some(0));
     }
 
     #[test]

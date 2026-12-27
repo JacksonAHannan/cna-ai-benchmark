@@ -154,6 +154,10 @@ pub struct GameRecord {
     /// What each player's model calls used. Absent when nobody counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<crate::usage::GameUsage>,
+    /// Stopped by the viewer before it ended: replayable, but it counts for
+    /// nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
 }
 
 impl GameRecord {

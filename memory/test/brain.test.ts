@@ -402,3 +402,21 @@ test('derived nodes are linked to the session they were learned in', withBrain(a
     learning.close();
   }
 }));
+
+test('a forgotten session leaves nothing to recall and spares the others', withBrain(async (brain) => {
+  for (const id of ['kept', 'cancelled']) {
+    brain.startSession({ id });
+    await brain.note({ sessionId: id, text: `${id} game learned about supply`, entities: ['unit/x', `unit/${id}`] });
+    await brain.writeEpisodeEmbedded({ sessionId: id, id: `${id}/t1`, turn: 1, text: `${id} turn one`, entities: ['unit/x'] });
+  }
+
+  brain.forgetSession('cancelled');
+
+  assert.deepEqual(brain.transcripts.sessions().map((row) => row.id), ['kept']);
+  assert.equal(brain.transcripts.search('cancelled').length, 0);
+  assert.equal(brain.store.stats().facts, 1);
+  assert.equal(brain.store.stats().sessions, 1);
+  const recall = await brain.recall({ entities: ['unit/x', 'unit/cancelled'] });
+  assert.ok(recall.pointers.length > 0);
+  assert.ok(recall.pointers.every((pointer) => !pointer.text.includes('cancelled')));
+}, { embedder: true }));

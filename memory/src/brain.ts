@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import type { Embedder } from './embed.ts';
 import type { Llm } from './llm.ts';
 import {
+  FORGET_SESSION,
   ENSURE_SESSION,
   LINK_DERIVED,
   RECALL_BY_ENTITY,
@@ -145,6 +146,15 @@ export class Brain {
        SET s.endedAt = datetime($at), s.outcome = coalesce($outcome, s.outcome), s.turns = coalesce($turns, s.turns)`,
       { id: sessionId, at, outcome: input.outcome ?? null, turns: input.turns ?? null },
     );
+  }
+
+  /**
+   * Drop everything learned in a session, for a game that was cancelled. The one
+   * exception to the log being permanent: a cancelled game is not history.
+   */
+  forgetSession(sessionId: string): void {
+    this.store.write(FORGET_SESSION, { id: sessionId });
+    this.transcripts.forget(sessionId);
   }
 
   /**

@@ -117,7 +117,7 @@ function HowTheyPlayed({ file }: { file: string }) {
 }
 
 export default function Report({ file }: { file: string }) {
-  const { campaign, names, error } = useReplay(file);
+  const { campaign, names, error, cancelled } = useReplay(file);
   const rows = usePolled(() => getJson<ReplayRow[]>('/api/replays'));
   const row = rows.value?.find((r) => r.file === file) ?? null;
   const last = campaign ? campaign.frames.length - 1 : 0;
@@ -157,7 +157,7 @@ export default function Report({ file }: { file: string }) {
                   <>
                     <span className="axis-text">{names.Axis}</span> and <span className="allied-text">{names.Allied}</span>
                     <br />
-                    {headline ? headline.replace('drew', 'draw') : 'draw'}
+                    {cancelled ? 'cancelled' : headline ? headline.replace('drew', 'draw') : 'draw'}
                   </>
                 )}
               </h1>

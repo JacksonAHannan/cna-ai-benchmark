@@ -221,7 +221,9 @@ export async function importRecord(brain: Brain, text: string): Promise<{ sessio
     winner?: string | null;
     decisions?: Decision[];
     events?: EngineEvent[];
+    cancelled?: boolean;
   };
+  if (record.cancelled) throw new Error('that game was cancelled, so it is not something to remember');
   // A record names the session it was played in. Falling back to scenario+seed
   // would make two runs of the same seed share one memory, which is exactly the
   // collision the run id exists to prevent.
