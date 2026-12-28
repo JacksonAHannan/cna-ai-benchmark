@@ -361,6 +361,13 @@ impl MemoryClient {
         Ok(())
     }
 
+    /// Remove everything stored about one session.
+    pub async fn forget_session(&self, session: &str) -> Result<(), ModelError> {
+        let body = serde_json::json!({ "session": session });
+        let _: serde_json::Value = post_json(&self.http, &self.player_url("forget"), &body).await?;
+        Ok(())
+    }
+
     fn player_url(&self, path: &str) -> String {
         format!(
             "{}/v1/{}/{}",
@@ -1057,6 +1064,22 @@ impl MemorySession {
         };
         if let Err(e) = self.client.write_episode(&self.session, &episode).await {
             warn(self.client.player(), "write episode", &e);
+        }
+    }
+
+    /// Drop what was buffered and have the service forget this game.
+    pub async fn discard(&self) {
+        if !self.enabled() {
+            return;
+        }
+        *self.state.lock() = SessionState::default();
+        if self.client.forget_session(&self.session).await.is_ok() {
+            return;
+        }
+        // Once more: a failure here leaves a cancelled game in the player's memory.
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        if let Err(e) = self.client.forget_session(&self.session).await {
+            warn(self.client.player(), "forget session", &e);
         }
     }
 

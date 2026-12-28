@@ -172,6 +172,12 @@ export class Transcripts {
     return written;
   }
 
+  /** Remove a session and its events. The delete trigger keeps the index in step. */
+  forget(sessionId: string): void {
+    this.#db.prepare('DELETE FROM events WHERE session_id = ?').run(sessionId);
+    this.#db.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
+  }
+
   /** Full-text search. Rows come back with a highlighted snippet and a bm25 score. */
   /**
    * Close the log rows behind a fact that has been superseded. The log is

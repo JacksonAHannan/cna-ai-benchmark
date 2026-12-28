@@ -66,3 +66,7 @@ test('thoughts join the last call of their own side', () => {
   for (let i = 0; i < 10; i += 1) calls = withThought(calls, say('Allied', 'asked', ''));
   assert.deepEqual([calls.filter((c) => c.side === 'Axis').length, calls.filter((c) => c.side === 'Allied').length], [1, 8]);
 });
+
+test('a cancelled game is not rated', () => {
+  assert.deepEqual(rankPlayers([{ ...row('a', 'b', null), cancelled: true }]), []);
+});

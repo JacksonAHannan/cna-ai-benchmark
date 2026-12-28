@@ -81,8 +81,9 @@ export function rankPlayers(rows: ReplayRow[]): Standing[] {
     return p;
   };
   for (const row of rows) {
-    // A player against itself says nothing about either.
-    if (row.axis.name === row.allied.name) continue;
+    // A cancelled game was not played out, and a player against itself says
+    // nothing about either.
+    if (row.cancelled || row.axis.name === row.allied.name) continue;
     const axis = enter(row.axis);
     const allied = enter(row.allied);
     addUsage(axis.used, row.axis.usage);

@@ -156,6 +156,7 @@ export interface ControlInfo {
   waiting: boolean;
   running: boolean;
   finished: boolean;
+  cancelled: boolean;
 }
 
 /** A piece of a model call. `asked` opens a call; its text is what the request added to the map. */
@@ -213,8 +214,8 @@ export type WsMessage =
       start?: number;
     }
   | { type: 'state'; units: Unit[]; turn: number; stage: number; active: Side; winner: Side | null; game_over: boolean }
-  | { type: 'done'; winner: Side | null; turns: number; illegal_allied: number; illegal_axis: number }
-  | { type: 'control'; turn: number; stage: number; waiting: boolean; running: boolean; finished: boolean }
+  | { type: 'done'; winner: Side | null; turns: number; illegal_allied: number; illegal_axis: number; cancelled: boolean }
+  | { type: 'control'; turn: number; stage: number; waiting: boolean; running: boolean; finished: boolean; cancelled: boolean }
   | { type: 'decision'; decision: import('./story.ts').RecordDecision }
   | { type: 'history'; events: Event[]; decisions: Array<import('./story.ts').RecordDecision> }
   | { type: 'thought'; seq: number; side: Side; turn: number; part: ThoughtPart }

@@ -370,7 +370,7 @@ function Theatre({ source, gameId }: { source: GameSource; gameId: number | null
               <div className="theatre-week">Week {week} of {horizon}</div>
               <h1>{story.title}</h1>
               <p>{story.detail}</p>
-              {isLive && !source.finished && <GameStatus source={source} />}
+              {source.cancelled ? <p role="status">This game was cancelled.</p> : isLive && !source.finished && <GameStatus source={source} />}
             </>
           ) : (
             <h1>Loading the map</h1>
@@ -430,7 +430,7 @@ function Theatre({ source, gameId }: { source: GameSource; gameId: number | null
               </div>
               <div className="timeline-label">Objectives held each week</div>
             </div>
-            {isLive && !source.finished && source.control && <GameControl id={gameId} running={source.control.running} />}
+            {isLive && !source.finished && !source.cancelled && source.control && <GameControl id={gameId} running={source.control.running} />}
             {ended && seen >= last && source.file && <a className="go compact" href={link.report(source.file)}>Match report</a>}
           </div>
         )}
@@ -497,7 +497,7 @@ function GameStatus({ source }: { source: GameSource }) {
 /** Holding the models is separate from holding the picture. */
 function GameControl({ id, running }: { id: number; running: boolean }) {
   const [error, setError] = useState('');
-  const send = async (action: 'play' | 'pause' | 'step'): Promise<void> => {
+  const send = async (action: 'play' | 'pause' | 'step' | 'cancel'): Promise<void> => {
     setError('');
     try {
       await sendJson('POST', `/api/games/${id}/${action}`);
@@ -509,6 +509,14 @@ function GameControl({ id, running }: { id: number; running: boolean }) {
     <div className="game-control">
       <button className="quiet" onClick={() => void send(running ? 'pause' : 'play')}>{running ? 'Pause the game' : 'Resume the game'}</button>
       <button className="quiet" onClick={() => void send('step')}>{running ? 'Pause after one step' : 'Play one step'}</button>
+      <button
+        className="quiet"
+        onClick={() => {
+          if (window.confirm('Cancel this game? It cannot be resumed, and it will not count. A tournament pairing is played again later.')) void send('cancel');
+        }}
+      >
+        Cancel the game
+      </button>
       {error && <span role="alert">{error}</span>}
     </div>
   );

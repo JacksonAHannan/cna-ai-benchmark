@@ -145,7 +145,7 @@ export default function Games() {
   const games = usePolled(() => getJson<GameRow[]>('/api/games'), 4000);
   const replays = usePolled(() => getJson<ReplayRow[]>('/api/replays'), 15000);
   const players = usePolled(listPlayers);
-  const open = (games.value ?? []).filter((g) => !g.finished).sort((a, b) => b.id - a.id);
+  const open = (games.value ?? []).filter((g) => !g.finished && !g.cancelled).sort((a, b) => b.id - a.id);
   const live = open.find((g) => g.running) ?? open[0] ?? null;
   const others = open.filter((g) => g !== live);
   const finished = [...(replays.value ?? [])].reverse();
@@ -157,7 +157,7 @@ export default function Games() {
 
   return (
     <div className="page">
-      <Hero live={live} last={games.value ? finished[0] ?? null : null} />
+      <Hero live={live} last={games.value ? finished.find((row) => !row.cancelled) ?? null : null} />
       <div className="columns">
         <section className="games-list">
           {error && <Notice>{error}</Notice>}
@@ -194,7 +194,7 @@ export default function Games() {
                     <tr key={row.file}>
                       <td>{name(row, 'Axis')}</td>
                       <td>{name(row, 'Allied')}</td>
-                      <td>{scoreText(row)}</td>
+                      <td>{row.cancelled ? 'Cancelled' : scoreText(row)}</td>
                       <td>{row.turns}</td>
                       <td className="row-links">
                         <a href={link.report(row.file)}>Report</a>
