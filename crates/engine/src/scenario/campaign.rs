@@ -44,10 +44,10 @@ const CAIRO: [Printed; 5] = [
 ];
 
 impl Theatre {
-    /// The map these scenarios are played on. The ground is opened before any
-    /// unit is placed: a garrison settled on the closed map is pushed off its own
-    /// port, and stays off it.
-    fn opened() -> Self {
+    /// The full transcribed map with the coast opened. Every scenario on this
+    /// map starts here, before any unit is placed: a garrison settled on the
+    /// closed map is pushed off its own port, and stays off it.
+    pub(super) fn opened() -> Self {
         let mut theatre = Theatre::new();
         theatre.open_the_coast();
         theatre
@@ -69,12 +69,12 @@ impl Theatre {
         self.objective(sheet, cc, rr, name);
     }
 
-    /// Make the printed coast usable. The transcription resolves several port
-    /// hexes to sea and leaves Alexandria behind a strip of swamp, which §8.37
-    /// opens only to the coast road the engine does not draw. These scenarios are
-    /// won by standing in those towns, so the towns are land and the road is
-    /// carried across. Two dumps on sea hexes are opened as well, because a dump
-    /// nobody can stand on can never be captured. Older scenarios keep the map their records were made on.
+    /// Make the printed coast usable. The terrain transcription resolves the
+    /// named towns and keeps them land, but used to make sea of them; this keeps
+    /// them usable if a reread moves one, and carries the road across the swamp
+    /// west of Alexandria that §8.37 opens only to the coast road the engine
+    /// does not draw. Two dumps are opened as well, because a dump nobody can
+    /// stand on can never be captured.
     fn open_the_coast(&mut self) {
         let ports = [
             TOBRUK,

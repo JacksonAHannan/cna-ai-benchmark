@@ -58,8 +58,8 @@ Every scenario the rulebook prints is playable, under these ids:
 
 `compass` is a short teaching cut of §60 and is not in the print. `el-alamein` is the
 old single reading of §63; `last-chance` and `long-retreat` replace it. It is no longer
-listed, but it still loads, so its recorded games replay. There is no Gazala: the
-rulebook prints no such scenario.
+listed, but it still loads under its old id on the same opened coast as the listed
+scenarios. There is no Gazala: the rulebook prints no such scenario.
 
 ## What each scenario needs before it can be played
 
@@ -108,7 +108,7 @@ this engine, and where they still are not the print:
   spending a lorry; past that, each unit drawing supply costs a truck point.
 - **Three scenarios are still won on objective count at the horizon**: `compass-full`,
   `desert-fox` and `crusader`. They do not implement §61.8's ladder or §62.8's point
-  differential, and were left alone so the games already recorded on them replay.
+  differential.
 
 ## How the campaign is encoded
 
@@ -126,13 +126,17 @@ this engine, and where they still are not the print:
   §61 and the schedule name the same troops differently; the test
   `every_withdrawal_names_a_formation_that_serves` lists each case.
 - **Captured ports change hands**, so a side can supply itself forward.
-- **The coast is opened by hand** in the five scenarios won by the printed conditions
-  (`Theatre::open_the_coast`). The terrain transcription makes sea of Tobruk, Derna,
-  Benghazi and Alexandria, so nobody could stand there to win, and leaves Alexandria
-  behind swamp. Those towns are made land and the coast road is carried across the
-  swamp. Two dumps that fell on sea hexes (Mersa Brega and the Axis dump at A2110) are
-  land too, so they can be captured. This happens before units are placed, so garrisons
-  start in their own towns. This is an engine judgement, not a reading of the print.
+- **The coast is opened by hand** in every scenario played on the full transcribed map
+  (`Theatre::open_the_coast`, reached through `Theatre::opened`). The terrain
+  transcription once made sea of Tobruk, Derna, Benghazi and Alexandria, so nobody
+  could stand there to win, and left Alexandria behind swamp. Those towns and the two
+  dumps that once fell on sea hexes (Mersa Brega and the Axis dump at A2110) are kept
+  land, and the coast road west of Alexandria is carried across the swamp. This covers
+  the five scenarios won by the printed conditions and the three older objective-count
+  scenarios (`compass-full`, `desert-fox`, `crusader`), plus the retired `el-alamein`.
+  It happens before units are placed, so garrisons start in their own towns. `compass`
+  keeps its own hand-built reduced map. This is an engine judgement, not a reading of
+  the print.
 - **Commonwealth arrivals land just west of Alexandria**, on the nearest open ground. The
   town is at the end of a causeway one hex wide, where arrivals would shut each other in.
 - **Alexandria and Cairo are each marked once** as objectives. The victory text lists the
@@ -148,16 +152,13 @@ Left out, or uncertain in the print:
 - the Axis schedule around GT34–35 and GT74–82 was read from a poor part of the scan
   and should be checked again.
 
-## Known gaps in the transcription, 2026-12
+## Terrain transcription, 2026-12
 
-`full_map_cells` resolves an ambiguous `?` cell to Sea when *any* neighbour is Sea,
-which walled off the Nile Delta and left one-hex land islands at Alexandria and
-Tobruk. A garrison in one of those cannot sortie, and a vehicle that runs dry there
-cannot move at all, so it is refused every order it is given. A coastal `?` is now
-Sea only when most of what is known about it is Sea, which fixed the refusals but not
-the coast: the Delta around Alexandria is still a strip of islands, and two units
-(the 2nd NZ Division and the Polish Brigade, both supplied through Alexandria) are
-out of reach of their depot. In `compass-full`, `desert-fox` and `crusader` it also
-means that Tobruk, and in `desert-fox` Benghazi, are objectives on sea hexes that no
-unit can enter, so neither side can score them. The fix is to re-read sheets D–E of the terrain
-transcription against the page images, not to tune supply again.
+All 7,010 in-zone hexes now carry base terrain read from the map image, and the named
+ports and objectives were pinned to land. `full_map_cells` still resolves an ambiguous
+`?` cell with the neighbour rule (Sea only when most known neighbours are Sea), and the
+swamp hexes crossed by a road or railway are recorded in `Map::roads`; the rest of the
+road, railway, escarpment and river overlays are not encoded. `Theatre::open_the_coast`
+makes the named coast hexes land and lays the road west of Alexandria, and every
+full-map scenario calls it before placing units, so every objective is land and can be
+reached, and garrisons start in their printed ports.
