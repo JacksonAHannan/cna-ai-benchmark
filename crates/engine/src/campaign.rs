@@ -291,7 +291,7 @@ impl GameState {
             .ground_units(Side::Axis)
             .filter_map(|u| u.hex)
             .collect();
-        !self.map.depots_of(Side::Axis).into_iter().any(|depot| {
+        !self.depots_of(Side::Axis).into_iter().any(|depot| {
             let reach = self.truck_reach(depot, CUT_OFF_CP);
             standing.iter().any(|h| reach.contains_key(h))
         })
@@ -348,7 +348,8 @@ impl GameState {
     }
 
     /// A depot an enemy ground unit is standing on becomes that enemy's, stock,
-    /// damage and all.
+    /// damage and all. Older reduced scenarios keep their printed owners so the
+    /// records made on them replay unchanged.
     pub(crate) fn capture_depots(&mut self) {
         if !self.rules.open_theatre {
             return;
@@ -356,13 +357,20 @@ impl GameState {
         for owner in [Side::Allied, Side::Axis] {
             let taker = owner.other();
             let standing: HashSet<Hex> = self.ground_units(taker).filter_map(|u| u.hex).collect();
-            for hex in self.map.depots_of(owner) {
+            for hex in self.depots_of(owner) {
                 if !standing.contains(&hex) || self.rules.base == Some(hex) {
                     continue;
                 }
-                let Some(name) = self.map.set_depot_side(hex, taker) else {
+                let Some(name) = self
+                    .map
+                    .get(hex)
+                    .and_then(|m| m.site.as_ref())
+                    .and_then(|s| s.depot())
+                    .map(|(_, name, _)| name.to_string())
+                else {
                     continue;
                 };
+                self.depot_owners.insert(hex, taker);
                 self.log.push(Event::DepotCaptured {
                     turn: self.turn,
                     hex,
@@ -543,7 +551,9 @@ mod tests {
     }
 
     use crate::action::Action;
-    use crate::scenario::Scenario;
+    use crate::map::{Map, Terrain};
+    use crate::scenario::{Scenario, UnitSpec};
+    use crate::side::Nationality;
 
     fn game(id: &str) -> GameState {
         GameState::new(Scenario::by_id(id).unwrap(), 7)
@@ -727,17 +737,123 @@ mod tests {
         garrison(&mut state, Side::Axis, &[]);
         garrison(&mut state, Side::Allied, &[tobruk, base]);
         state.capture_depots();
-        assert!(state.map.depots_of(Side::Allied).contains(&tobruk));
-        assert!(state.map.depots_of(Side::Axis).contains(&base));
+        assert!(state.depots_of(Side::Allied).contains(&tobruk));
+        assert!(state.depots_of(Side::Axis).contains(&base));
+        assert_eq!(
+            state.map.get(tobruk).unwrap().site.as_ref().unwrap().depot().unwrap().0,
+            Side::Axis,
+            "the map keeps the starting owner"
+        );
 
         let mut old = game("compass-full");
+        let old_digest = old.digest();
         garrison(&mut old, Side::Axis, &[]);
         garrison(&mut old, Side::Allied, &[tobruk]);
+        let before_capture = old.digest();
         old.capture_depots();
         assert!(
-            !old.map.depots_of(Side::Allied).contains(&tobruk),
+            !old.depots_of(Side::Allied).contains(&tobruk),
             "recorded games replay unchanged"
         );
+        assert_eq!(old.digest(), before_capture, "legacy digest must stand");
+        assert_ne!(before_capture, old_digest, "the garrison is in the digest");
+    }
+
+    /// A single port between one unit of each side: whoever stands on it owns
+    /// it, and the next supply phase feeds only that side.
+    fn port_supply_game() -> (GameState, Hex, crate::unit::UnitId, crate::unit::UnitId) {
+        let mut map = Map::new_grid(5, 5);
+        map.fill_terrain(0..5, 0..5, Terrain::Desert);
+        let port = map.add_depot(2, 2, Side::Axis, "Test Port", 100);
+        let unit = |name: &str, side, nationality, row, col| UnitSpec {
+            name: name.to_string(),
+            side,
+            nationality,
+            kind: UnitType::Infantry,
+            strength: 4,
+            organization: Organization::Division,
+            morale: 0,
+            row,
+            col,
+        };
+        let scenario = Scenario {
+            id: "port-supply-test".to_string(),
+            name: "Port supply test".to_string(),
+            turn_horizon: 4,
+            start_year: 1940,
+            start_month: 9,
+            map,
+            units: vec![
+                unit("Allied probe", Side::Allied, Nationality::British, 2, 3),
+                unit("Axis garrison", Side::Axis, Nationality::German, 2, 1),
+            ],
+            reinforcements: Vec::new(),
+            trucks: Vec::new(),
+            rules: CampaignRules {
+                open_theatre: true,
+                ..CampaignRules::default()
+            },
+        };
+        let state = GameState::new(scenario, 7);
+        let allied = state
+            .units
+            .values()
+            .find(|u| u.side == Side::Allied)
+            .unwrap()
+            .id;
+        let axis = state
+            .units
+            .values()
+            .find(|u| u.side == Side::Axis)
+            .unwrap()
+            .id;
+        (state, port, allied, axis)
+    }
+
+    #[test]
+    fn capturing_a_port_flips_who_it_supplies_and_recapture_flips_it_back() {
+        let (mut state, port, allied, axis) = port_supply_game();
+        assert_eq!(state.depot_owner(port), Some(Side::Axis));
+        assert_eq!(state.units[&allied].supply, SupplyStatus::OutOfSupply);
+        assert_eq!(state.units[&axis].supply, SupplyStatus::InSupply);
+
+        // A state saved before owners were tracked still resolves to the map's
+        // starting owner.
+        state.depot_owners.clear();
+        assert_eq!(state.depot_owner(port), Some(Side::Axis));
+
+        state.units.get_mut(&allied).unwrap().hex = Some(port);
+        let before_capture = state.digest();
+        state.capture_depots();
+        assert_eq!(state.depot_owner(port), Some(Side::Allied));
+        assert_ne!(state.digest(), before_capture);
+        state.replenish_depots();
+        assert_eq!(
+            state.depot_stock.get(&port),
+            Some(&100),
+            "an Allied port is stocked to its full capacity"
+        );
+        state.begin_week();
+        assert_eq!(state.units[&allied].supply, SupplyStatus::InSupply);
+        assert_eq!(
+            state.units[&axis].supply,
+            SupplyStatus::OutOfSupply,
+            "the old owner's units stop drawing from the captured port"
+        );
+
+        state.units.get_mut(&axis).unwrap().hex = Some(port);
+        state.units.get_mut(&allied).unwrap().hex = Some(Hex::from_offset(2, 3));
+        state.capture_depots();
+        assert_eq!(state.depot_owner(port), Some(Side::Axis));
+        state.replenish_depots();
+        assert_eq!(
+            state.depot_stock.get(&port),
+            Some(&state.axis_convoy),
+            "an Axis port draws its share of the convoy tonnage",
+        );
+        state.begin_week();
+        assert_eq!(state.units[&axis].supply, SupplyStatus::InSupply);
+        assert_eq!(state.units[&allied].supply, SupplyStatus::OutOfSupply);
     }
 
     #[test]

@@ -9,7 +9,7 @@ fn main() {
     let scenario = Scenario::by_id(&id).unwrap();
     let state = GameState::new(scenario, 7);
     for side in [Side::Allied, Side::Axis] {
-        let depots = state.map.depots_of(side);
+        let depots = state.depots_of(side);
         let mut rows: Vec<(i32, String)> = state
             .units
             .values()

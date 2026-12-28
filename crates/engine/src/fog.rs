@@ -231,9 +231,10 @@ impl GameState {
 
         let mut depots = Vec::new();
         for &h in &self.map.depots {
-            if let Some((side, name, capacity)) =
-                self.map.get(h).and_then(|m| m.site.as_ref()).and_then(|s| s.depot())
-            {
+            if let (Some(side), Some((_, name, capacity))) = (
+                self.depot_owner(h),
+                self.map.get(h).and_then(|m| m.site.as_ref()).and_then(|s| s.depot()),
+            ) {
                 depots.push(DepotView {
                     hex: h,
                     name: name.to_string(),
