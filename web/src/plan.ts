@@ -66,31 +66,6 @@ function asOrder(o: Json): PlanOrder | null {
   };
 }
 
-/** Every finished order in the text, in the order written. Prose and half-written orders are passed over. */
-export function readOrders(text: string): PlanOrder[] {
-  const orders: PlanOrder[] = [];
-  const starts: number[] = [];
-  let quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (quoted) {
-      if (c === '\\') i++;
-      else if (c === '"') quoted = false;
-    } else if (c === '"') quoted = starts.length > 0;
-    else if (c === '{') starts.push(i);
-    else if (c === '}' && starts.length) {
-      const start = starts.pop()!;
-      try {
-        const order = asOrder(JSON.parse(text.slice(start, i + 1)) as Json);
-        if (order) orders.push(order);
-      } catch {
-        // Not JSON, so not an order.
-      }
-    }
-  }
-  return orders;
-}
-
 const ACTION_KEYS = new Set(['actions', 'plan', 'orders', 'moves']);
 
 /** End of the balanced JSON block starting at `start`, or null while it is unterminated. */
@@ -117,10 +92,10 @@ function jsonEnd(text: string, start: number): number | null {
   return null;
 }
 
-/** Whether an unterminated bracket looks like the start of the JSON plan, not prose. */
-function looksLikeJson(text: string, start: number): boolean {
-  const rest = text.slice(start);
-  return /^\[\s*([{"\]]|$)/.test(rest) || /^\{\s*(["}]|$)/.test(rest);
+/** Whether a bracket starts something shaped like the plan, rather than prose that happens to use brackets. */
+function looksLikePlan(text: string, start: number): boolean {
+  const rest = text.slice(start + 1).trimStart();
+  return text[start] === '[' ? rest.startsWith('{') || rest.startsWith(']') : rest.startsWith('"');
 }
 
 /** A wrapper object's own prose fields, such as {"commentary": ..., "actions": [...]}. */
@@ -135,43 +110,130 @@ function wrapperProse(value: unknown): string {
     .join('\n\n');
 }
 
-/** Text the model wrote outside the JSON orders, including a wrapper's own prose fields. */
-export function readProse(text: string): string {
-  const chunks: string[] = [];
-  let cursor = 0;
+/** Orders from a JSON array, an actions wrapper, or a single order object; empty if none. */
+function ordersInValue(value: unknown): PlanOrder[] {
+  const items: unknown[] = Array.isArray(value)
+    ? value
+    : value && typeof value === 'object'
+      ? (Object.entries(value as Json).find(([key, v]) => ACTION_KEYS.has(key) && Array.isArray(v))?.[1] as unknown[] | undefined) ?? []
+      : [];
+  return items
+    .map((item) => (item && typeof item === 'object' ? asOrder(item as Json) : null))
+    .filter((order): order is PlanOrder => order !== null);
+}
+
+interface PlanBlock {
+  start: number;
+  end: number;
+  orders: PlanOrder[];
+  commentary: string;
+}
+
+interface PartialBlock {
+  start: number;
+  orders: PlanOrder[];
+}
+
+/** Orders from complete `{...}` objects in an in-progress block. */
+function ordersInPartial(text: string, start: number): PlanOrder[] {
+  const orders: PlanOrder[] = [];
+  const starts: number[] = [];
+  let quoted = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '\\') i++;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = starts.length > 0;
+    else if (c === '{') starts.push(i);
+    else if (c === '}' && starts.length) {
+      const begin = starts.pop()!;
+      try {
+        const order = asOrder(JSON.parse(text.slice(begin, i + 1)) as Json);
+        if (order) orders.push(order);
+      } catch {
+        // Not JSON, so not an order.
+      }
+    }
+  }
+  return orders;
+}
+
+function parseBlock(slice: string): { list: boolean; orders: PlanOrder[]; commentary: string } | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(slice);
+  } catch {
+    return null;
+  }
+  if (Array.isArray(value)) {
+    const orders = ordersInValue(value);
+    return orders.length ? { list: true, orders, commentary: '' } : null;
+  }
+  if (!value || typeof value !== 'object') return null;
+  const obj = value as Json;
+  const wrapped = Object.entries(obj).some(([key, v]) => ACTION_KEYS.has(key) && Array.isArray(v));
+  if (wrapped) {
+    const orders = ordersInValue(obj);
+    return orders.length ? { list: true, orders, commentary: wrapperProse(obj) } : null;
+  }
+  const order = asOrder(obj);
+  return order ? { list: false, orders: [order], commentary: '' } : null;
+}
+
+interface PlanScan {
+  lists: PlanBlock[];
+  singles: PlanBlock[];
+  partial: PartialBlock | null;
+}
+
+function scanPlan(text: string): PlanScan {
+  const lists: PlanBlock[] = [];
+  const singles: PlanBlock[] = [];
+  let partial: PartialBlock | null = null;
   let i = 0;
   while (i < text.length) {
-    if (text[i] !== '[' && text[i] !== '{') {
+    if ((text[i] !== '[' && text[i] !== '{') || !looksLikePlan(text, i)) {
       i++;
       continue;
     }
     const end = jsonEnd(text, i);
     if (end === null) {
-      if (looksLikeJson(text, i)) {
-        chunks.push(text.slice(cursor, i));
-        cursor = text.length;
-        break;
-      }
-      i++;
-      continue;
+      partial = { start: i, orders: ordersInPartial(text, i) };
+      break;
     }
-    const slice = text.slice(i, end + 1);
-    if (readOrders(slice).length) {
-      chunks.push(text.slice(cursor, i));
-      try {
-        const commentary = wrapperProse(JSON.parse(slice) as unknown);
-        if (commentary) chunks.push(commentary);
-      } catch {
-        // Not whole JSON, so no wrapper fields to read.
-      }
-      cursor = end + 1;
-      i = end + 1;
-      continue;
+    const block = parseBlock(text.slice(i, end + 1));
+    if (block) {
+      const entry = { start: i, end, orders: block.orders, commentary: block.commentary };
+      if (block.list) lists.push(entry);
+      else singles.push(entry);
     }
-    i++;
+    i = end + 1;
   }
-  chunks.push(text.slice(cursor));
-  return chunks.join('').replace(/```[a-zA-Z0-9_-]*/g, '').replace(/\n{3,}/g, '\n\n').trim();
+  return { lists, singles, partial };
+}
+
+function selectedBlock(scan: PlanScan): PlanBlock | PartialBlock | null {
+  return scan.lists[scan.lists.length - 1] ?? scan.partial ?? scan.singles[scan.singles.length - 1] ?? null;
+}
+
+function cleanProse(text: string): string {
+  return text.replace(/```[a-zA-Z0-9_-]*/g, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** Every finished order in the selected plan block, in the order written. Prose and half-written orders are passed over. */
+export function readOrders(text: string): PlanOrder[] {
+  return selectedBlock(scanPlan(text))?.orders ?? [];
+}
+
+/** Text the model wrote outside the selected plan block, including a wrapper's own prose fields. */
+export function readProse(text: string): string {
+  const chosen = selectedBlock(scanPlan(text));
+  if (!chosen) return cleanProse(text);
+  if (!('end' in chosen)) return cleanProse(text.slice(0, chosen.start));
+  const before = text.slice(0, chosen.start);
+  const after = text.slice(chosen.end + 1);
+  return cleanProse(before + chosen.commentary + after);
 }
 
 export interface PlanLine {

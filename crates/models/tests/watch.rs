@@ -159,5 +159,5 @@ async fn json_mode_asks_for_an_object_around_the_plan() {
     let (plan, _, request) = ask_with("text/event-stream", vec![body], Some(true)).await;
     assert!(matches!(plan.unwrap()[..], [Action::EndTurn]));
     assert!(request.contains("response_format"));
-    assert!(request.contains("This replaces the bare array"));
+    assert!(request.contains("This replaces the JSON array"));
 }

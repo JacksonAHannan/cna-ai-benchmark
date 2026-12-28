@@ -28,6 +28,22 @@ test('prose around the plan is kept separate from the orders', () => {
   assert.equal(readProse('Hold the port.\n[{"type":"mo'), 'Hold the port.');
 });
 
+test('an example order in prose does not replace the selected plan', () => {
+  const text = 'Ending with {"type":"endTurn"} as required:\n[{"type":"pass"},{"type":"endTurn"}]';
+  assert.deepEqual(readOrders(text).map((o) => o.kind), ['pass', 'endTurn']);
+  assert.equal(readProse(text), 'Ending with {"type":"endTurn"} as required:');
+  const draft = 'Draft: [{"type":"pass"}]\nFinal: [{"type":"endTurn"}]';
+  assert.deepEqual(readOrders(draft).map((o) => o.kind), ['endTurn']);
+  assert.equal(readProse(draft), 'Draft: [{"type":"pass"}]\nFinal:');
+});
+
+test('prose braces and quotes do not hide the plan', () => {
+  const text = 'Bring up {the 6" guns.\n[{"type":"pass"},{"type":"endTurn"}]';
+  assert.deepEqual(readOrders(text).map((o) => o.kind), ['pass', 'endTurn']);
+  assert.equal(readProse(text), 'Bring up {the 6" guns.');
+  assert.deepEqual(readOrders('[{"type":"pass"},{"type":"endTurn"},]'), []);
+});
+
 test('the spellings the server accepts are read too', () => {
   const [move, recon, goal] = readOrders(
     '[{"action":"March","unitId":3,"path":["1,2",[3,4]]},{"type":"recon","unit":4,"target":"5, -6"},{"type":"setPlan","unit":3,"to":"Tobruk"}]',

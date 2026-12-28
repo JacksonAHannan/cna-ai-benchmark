@@ -690,8 +690,12 @@ function PlanCard({ text, side, turn, campaign, writing }: { text: string; side:
   // One order to a line; the text is otherwise what the model wrote.
   const raw = <pre className="call-reply">{text.trim().replace(/\},\s*\{/g, '},\n{')}</pre>;
   if (!groups.length) {
-    if (prose) return <div className="plan"><p className="plan-prose">{prose}</p>{writing && <p className="muted">Writing the plan.</p>}</div>;
-    return writing ? <p className="muted">Writing the plan.</p> : raw;
+    if (writing) {
+      return prose
+        ? <div className="plan"><p className="plan-prose">{prose}</p><p className="muted">Writing the plan.</p></div>
+        : <p className="muted">Writing the plan.</p>;
+    }
+    return raw;
   }
   return (
     <div className="plan">

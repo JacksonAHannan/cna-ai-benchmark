@@ -125,7 +125,7 @@ impl Answer {
 }
 
 /// JSON mode only allows an object, so the plan needs a wrapper there.
-const JSON_MODE_DOC: &str = "\n\nOUTPUT FORMAT: send one JSON object with the plan inside it: {\"actions\":[<action>, ...]}. This replaces the bare array described above.";
+const JSON_MODE_DOC: &str = "\n\nOUTPUT FORMAT: send one JSON object with the plan inside it: {\"actions\":[<action>, ...]}. This replaces the JSON array described above.";
 
 /// How much of its own reasoning a model gets back, in bytes. The end is kept:
 /// that is where it settles on a plan.
@@ -281,7 +281,7 @@ impl OpenAiAgent {
         self.tell(Thought::Failed(error.to_string()));
         let notes = tail(&answer.thinking, NOTES_LIMIT);
         let retry = format!(
-            "{prompt}\n\n## Your reasoning so far this week\n{notes}\n\nYou have already thought this through, but your answer could not be used: {error}. Do not start over. Send the plan you settled on now, as a JSON array of actions."
+            "{prompt}\n\n## Your reasoning so far this week\n{notes}\n\nYou have already thought this through, but your answer could not be used: {error}. Do not start over. Send the plan you settled on now, as JSON in the format described above."
         );
         self.tell(Thought::Asked {
             turn: obs.turn,

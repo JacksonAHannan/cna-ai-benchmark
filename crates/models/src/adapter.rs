@@ -234,20 +234,44 @@ pub fn parse_plan(content: &str) -> Result<Vec<Action>, ModelError> {
     if let Some(actions) = plan_from_json(content.trim()) {
         return Ok(actions);
     }
-    // Complete JSON blocks embedded in prose, in the order they appear. A stray
-    // bracket in prose does not hide the plan: a block that yields no actions
-    // is skipped and scanning resumes at the next character.
+    // Complete plan-shaped blocks embedded in prose. Arrays (and the actions
+    // wrapper) win over a lone action object mentioned in a sentence, and the
+    // last array wins so a draft example cannot replace the final plan. A
+    // plan-shaped block that is broken or unclosed is an error, never a reason
+    // to pick an action out of its middle.
+    let mut lists: Vec<Vec<Action>> = Vec::new();
+    let mut singles: Vec<Vec<Action>> = Vec::new();
     let bytes = content.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if matches!(bytes[i], b'[' | b'{') {
-            if let Some(end) = json_block_end(content, i) {
-                if let Some(actions) = plan_from_json(&content[i..=end]) {
-                    return Ok(actions);
-                }
-            }
+        if !matches!(bytes[i], b'[' | b'{') || !looks_like_plan_start(content, i) {
+            i += 1;
+            continue;
         }
-        i += 1;
+        let Some(end) = json_block_end(content, i) else {
+            let snippet: String = content[i..].chars().take(120).collect();
+            return Err(ModelError::Parse(format!("plan block was never closed: {snippet}…")));
+        };
+        let block = &content[i..=end];
+        match plan_candidate(block) {
+            Some(PlanCandidate::List(actions)) => lists.push(actions),
+            Some(PlanCandidate::One(actions)) => singles.push(actions),
+            // A plan-shaped block that is not JSON at all (trailing comma, comment,
+            // cut-off object) is an error. Valid JSON that holds no action is just
+            // something quoted in the prose; keep looking for the plan.
+            None if serde_json::from_str::<serde_json::Value>(block).is_err() => {
+                let snippet: String = block.chars().take(120).collect();
+                return Err(ModelError::Parse(format!("no valid action plan in: {snippet}…")));
+            }
+            None => {}
+        }
+        i = end + 1;
+    }
+    if let Some(actions) = lists.pop() {
+        return Ok(actions);
+    }
+    if let Some(actions) = singles.pop() {
+        return Ok(actions);
     }
     // XML `<parameter>` form → single action.
     if let Some(v) = xml_parameters_to_json(content) {
@@ -259,17 +283,46 @@ pub fn parse_plan(content: &str) -> Result<Vec<Action>, ModelError> {
     Err(ModelError::Parse(format!("no valid action plan in: {snippet}…")))
 }
 
+/// A plan shaped like an array or wrapper object, or a single action object.
+enum PlanCandidate {
+    List(Vec<Action>),
+    One(Vec<Action>),
+}
 
 /// A plan held in a direct JSON array or object, including the alias
 /// spellings and the `{"actions": [...]}` wrapper.
 fn plan_from_json(text: &str) -> Option<Vec<Action>> {
-    if let Ok(actions) = serde_json::from_str::<Vec<Action>>(text) {
-        if !actions.is_empty() {
-            return Some(actions);
-        }
+    match plan_candidate(text)? {
+        PlanCandidate::List(actions) | PlanCandidate::One(actions) => Some(actions),
     }
+}
+
+fn plan_candidate(text: &str) -> Option<PlanCandidate> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
-    actions_from_value(&value)
+    let list = match &value {
+        serde_json::Value::Array(items) => !items.is_empty(),
+        serde_json::Value::Object(map) => ["actions", "plan", "orders", "moves"]
+            .iter()
+            .any(|key| map.get(*key).is_some_and(|v| v.is_array())),
+        _ => false,
+    };
+    let actions = actions_from_value(&value)?;
+    Some(if list {
+        PlanCandidate::List(actions)
+    } else {
+        PlanCandidate::One(actions)
+    })
+}
+
+/// Whether a bracket starts something shaped like the plan, rather than prose
+/// that happens to use brackets (`[the fast one]`, `{probably}`).
+fn looks_like_plan_start(content: &str, start: usize) -> bool {
+    let next = content[start + 1..].chars().find(|c| !c.is_whitespace());
+    match content.as_bytes()[start] {
+        b'[' => matches!(next, Some('{') | Some(']')),
+        b'{' => matches!(next, Some('"')),
+        _ => false,
+    }
 }
 
 /// End of the balanced JSON block that starts at `start` (a `{` or `[`),
