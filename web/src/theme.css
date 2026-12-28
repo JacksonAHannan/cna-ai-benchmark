@@ -218,9 +218,11 @@ td a { display: inline-block; margin: -8px 0; padding: 8px 0; }
 .call h3 { margin: 0; font-size: 17px; }
 .call summary { min-height: 32px; cursor: pointer; }
 .call-thinking { color: var(--soft); font-size: 16px; line-height: 1.5; white-space: pre-wrap; }
+.call-prompt { max-height: 50vh; overflow: auto; margin: 0; padding: 12px 14px; background: var(--panel); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .call-reply { margin-bottom: 0; padding: 12px 14px; background: var(--panel); font-size: 14px; line-height: 1.5; white-space: pre-wrap; }
 .plan { padding: 14px 16px 10px; background: var(--panel); }
 .plan h4 { margin: 0 0 4px; font-size: 16px; }
+.plan-prose { margin: 0 0 12px; color: var(--soft); font-size: 16px; line-height: 1.5; white-space: pre-wrap; }
 .plan li { padding: 12px 0; border-top: 1px solid var(--line); }
 .plan li:first-child { border-top: 0; }
 .plan-unit { display: flex; align-items: center; gap: 12px; }

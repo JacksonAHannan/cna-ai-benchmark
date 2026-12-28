@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { describePlan, readOrders } from '../src/plan.ts';
+import { describePlan, readOrders, readProse } from '../src/plan.ts';
 import { buildCampaign } from '../src/campaign.ts';
 import type { Scene } from '../src/story.ts';
 
@@ -18,6 +18,30 @@ test('orders are read in order, from whole, wrapped and half-written replies', (
   assert.deepEqual(kinds(REPLY.slice(0, REPLY.indexOf('"attack"') + 20)), ['plan', 'move', 'move']);
   assert.deepEqual(kinds('{"actions":[{"type":"pass"},{"type":"mo'), ['pass']);
   assert.deepEqual(kinds('I would rather not.'), []);
+});
+
+test('prose around the plan is kept separate from the orders', () => {
+  assert.equal(readProse('We hold Tobruk and probe east.\n```json\n[{"type":"pass"},{"type":"endTurn"}]\n```\n'), 'We hold Tobruk and probe east.');
+  assert.equal(readProse('[{"type":"pass"},{"type":"endTurn"}]'), '');
+  assert.equal(readProse('Note [for the staff]: push now.\n{"actions":[{"type":"pass"}]}'), 'Note [for the staff]: push now.');
+  assert.equal(readProse('{"commentary":"Hold the port.","actions":[{"type":"pass"}]}'), 'Hold the port.');
+  assert.equal(readProse('Hold the port.\n[{"type":"mo'), 'Hold the port.');
+});
+
+test('an example order in prose does not replace the selected plan', () => {
+  const text = 'Ending with {"type":"endTurn"} as required:\n[{"type":"pass"},{"type":"endTurn"}]';
+  assert.deepEqual(readOrders(text).map((o) => o.kind), ['pass', 'endTurn']);
+  assert.equal(readProse(text), 'Ending with {"type":"endTurn"} as required:');
+  const draft = 'Draft: [{"type":"pass"}]\nFinal: [{"type":"endTurn"}]';
+  assert.deepEqual(readOrders(draft).map((o) => o.kind), ['endTurn']);
+  assert.equal(readProse(draft), 'Draft: [{"type":"pass"}]\nFinal:');
+});
+
+test('prose braces and quotes do not hide the plan', () => {
+  const text = 'Bring up {the 6" guns.\n[{"type":"pass"},{"type":"endTurn"}]';
+  assert.deepEqual(readOrders(text).map((o) => o.kind), ['pass', 'endTurn']);
+  assert.equal(readProse(text), 'Bring up {the 6" guns.');
+  assert.deepEqual(readOrders('[{"type":"pass"},{"type":"endTurn"},]'), []);
 });
 
 test('the spellings the server accepts are read too', () => {

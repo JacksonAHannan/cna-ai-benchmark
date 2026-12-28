@@ -77,6 +77,59 @@ fn prose_around_the_array_is_still_tolerated() {
 }
 
 #[test]
+fn brackets_in_prose_do_not_hide_the_plan() {
+    let plan = parse_plan(
+        "5th Light [the fast one] will push east, {probably}:\n[{\"type\":\"pass\"},{\"type\":\"endTurn\"}]\nThat is all.",
+    )
+    .expect("plan after bracketed prose");
+    assert_eq!(plan.len(), 2);
+}
+
+#[test]
+fn a_prose_wrapper_drops_the_commentary() {
+    let plan = parse_plan(
+        "{\"commentary\":\"Hold the port.\",\"actions\":[{\"type\":\"pass\"},{\"type\":\"endTurn\"}]}",
+    )
+    .expect("wrapped plan with commentary");
+    assert_eq!(plan.len(), 2);
+}
+
+#[test]
+fn a_truncated_or_broken_plan_is_an_error() {
+    assert!(parse_plan(r#"[{"type":"move","unit":1,"to":{"q":0,"r":0}},{"type":"attack","attacker":2},{"type":"mo"#).is_err());
+    assert!(parse_plan(r#"[{"type":"pass"},{"type":"endTurn"},]"#).is_err());
+    assert!(parse_plan("[{\"type\":\"pass\"}, // hold\n{\"type\":\"endTurn\"}]").is_err());
+}
+
+#[test]
+fn an_example_action_in_prose_does_not_replace_the_plan_array() {
+    let plan = parse_plan(
+        "Ending with {\"type\":\"endTurn\"} as required:\n[{\"type\":\"pass\"},{\"type\":\"endTurn\"}]",
+    )
+    .expect("array after an example object");
+    assert!(matches!(plan[..], [Action::Pass, Action::EndTurn]));
+
+    let plan = parse_plan(
+        "I will not just {\"type\":\"pass\"} this week.\n[{\"type\":\"move\",\"unit\":1,\"to\":{\"q\":0,\"r\":0}},{\"type\":\"endTurn\"}]",
+    )
+    .expect("array after a negated example");
+    assert!(matches!(plan[0], Action::Move { .. }));
+    assert!(matches!(plan[1], Action::EndTurn));
+}
+
+#[test]
+fn the_last_plan_array_in_prose_wins() {
+    let plan = parse_plan("Draft: [{\"type\":\"pass\"}]\nFinal: [{\"type\":\"endTurn\"}]").expect("final plan");
+    assert!(matches!(plan[..], [Action::EndTurn]));
+}
+
+#[test]
+fn a_json_example_in_prose_does_not_hide_the_plan() {
+    let plan = parse_plan("The board says {\"turn\": 5}:\n[{\"type\":\"pass\"}]").expect("plan after quoted json");
+    assert!(matches!(plan[..], [Action::Pass]));
+}
+
+#[test]
 fn an_empty_plan_is_an_error_not_an_empty_turn() {
     // The harness asks again rather than recording a turn that never happened.
     assert!(parse_plan("[]").is_err());

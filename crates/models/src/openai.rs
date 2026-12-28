@@ -1,8 +1,8 @@
 //! OpenAI (and any OpenAI-compatible) chat-completions agent.
 
-use crate::adapter::{build_user_prompt, Agent, AgentConfig, ModelError, ACTION_SCHEMA_DOC};
+use crate::adapter::{build_user_prompt, shown_prompt, Agent, AgentConfig, ModelError, ACTION_SCHEMA_DOC};
 use crate::usage::Usage;
-use crate::watch::{added_text, is_event_stream, read_events, Thought, Watcher};
+use crate::watch::{is_event_stream, read_events, Thought, Watcher};
 use async_trait::async_trait;
 use cna_engine::{Action, ActionError, Observation};
 use serde_json::json;
@@ -125,7 +125,7 @@ impl Answer {
 }
 
 /// JSON mode only allows an object, so the plan needs a wrapper there.
-const JSON_MODE_DOC: &str = "\n\nOUTPUT FORMAT: send one JSON object with the plan inside it: {\"actions\":[<action>, ...]}. This replaces the bare array described above.";
+const JSON_MODE_DOC: &str = "\n\nOUTPUT FORMAT: send one JSON object with the plan inside it: {\"actions\":[<action>, ...]}. This replaces the JSON array described above.";
 
 /// How much of its own reasoning a model gets back, in bytes. The end is kept:
 /// that is where it settles on a plan.
@@ -187,10 +187,6 @@ impl Agent for OpenAiAgent {
         feedback: Option<&ActionError>,
         context: Option<&str>,
     ) -> Result<Vec<Action>, ModelError> {
-        self.tell(Thought::Asked {
-            turn: obs.turn,
-            added: added_text(feedback.map(|e| e.to_string()), context),
-        });
         let plan = self.request_plan(obs, feedback, context).await;
         if let Err(error) = &plan {
             self.tell(Thought::Failed(error.to_string()));
@@ -255,6 +251,14 @@ impl Agent for OpenAiAgent {
 }
 
 impl OpenAiAgent {
+    fn system_prompt(&self) -> String {
+        let mut system = ACTION_SCHEMA_DOC.to_string();
+        if self.json_mode {
+            system.push_str(JSON_MODE_DOC);
+        }
+        system
+    }
+
     async fn request_plan(
         &self,
         obs: &Observation,
@@ -263,6 +267,10 @@ impl OpenAiAgent {
     ) -> Result<Vec<Action>, ModelError> {
         let obs_json = serde_json::to_string(obs).map_err(|e| ModelError::Parse(e.to_string()))?;
         let prompt = build_user_prompt(&obs_json, feedback, context);
+        self.tell(Thought::Asked {
+            turn: obs.turn,
+            prompt: shown_prompt(&self.system_prompt(), &prompt),
+        });
         let answer = self.complete(&prompt).await?;
         let error = match answer.plan() {
             Err(error) if !answer.thinking.trim().is_empty() => error,
@@ -271,16 +279,15 @@ impl OpenAiAgent {
         // The thinking is done and only the answer went wrong, so hand the
         // reasoning back instead of paying for it again.
         self.tell(Thought::Failed(error.to_string()));
+        let notes = tail(&answer.thinking, NOTES_LIMIT);
+        let retry = format!(
+            "{prompt}\n\n## Your reasoning so far this week\n{notes}\n\nYou have already thought this through, but your answer could not be used: {error}. Do not start over. Send the plan you settled on now, as JSON in the format described above."
+        );
         self.tell(Thought::Asked {
             turn: obs.turn,
-            added: Some("Its own reasoning from the last call, and a request to send the plan.".to_string()),
+            prompt: shown_prompt(&self.system_prompt(), &retry),
         });
-        let notes = tail(&answer.thinking, NOTES_LIMIT);
-        self.complete(&format!(
-            "{prompt}\n\n## Your reasoning so far this week\n{notes}\n\nYou have already thought this through, but your answer could not be used: {error}. Do not start over. Send the plan you settled on now, as JSON only."
-        ))
-        .await?
-        .plan()
+        self.complete(&retry).await?.plan()
     }
 
     /// One call to the model.
@@ -298,14 +305,10 @@ impl OpenAiAgent {
     /// `usage` is filled in as soon as it is known, so a call that breaks off
     /// later still counts.
     async fn send(&self, prompt: &str, usage: &mut Option<Usage>) -> Result<Answer, ModelError> {
-        let mut system = ACTION_SCHEMA_DOC.to_string();
-        if self.json_mode {
-            system.push_str(JSON_MODE_DOC);
-        }
         let mut body = json!({
             "model": self.model,
             "messages": [
-                {"role": "system", "content": system},
+                {"role": "system", "content": self.system_prompt()},
                 {"role": "user", "content": prompt},
             ]
         });

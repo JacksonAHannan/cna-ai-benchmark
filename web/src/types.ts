@@ -159,7 +159,7 @@ export interface ControlInfo {
   cancelled: boolean;
 }
 
-/** A piece of a model call. `asked` opens a call; its text is what the request added to the map. */
+/** A piece of a model call. `asked` opens a call; its text is the full input prompt. */
 export interface ThoughtPart {
   kind: 'asked' | 'thinking' | 'reply' | 'retrying' | 'failed';
   text: string;

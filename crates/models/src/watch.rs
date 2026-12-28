@@ -8,9 +8,9 @@ use std::sync::Arc;
 /// One step of a model call, in the order it happened.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Thought {
-    /// A new request went out. `added` is what it carried besides the
-    /// observation: recalled memory, or a note about the last plan.
-    Asked { turn: u32, added: Option<String> },
+    /// A new request went out, carrying the full prompt shown to a spectator
+    /// (system instructions and user message).
+    Asked { turn: u32, prompt: String },
     /// More of the model's reasoning, for providers that share it.
     Thinking(String),
     /// More of the answer itself.
@@ -25,17 +25,6 @@ pub enum Thought {
 }
 
 pub type Watcher = Arc<dyn Fn(Thought) + Send + Sync>;
-
-/// What a request adds to the observation, as one text.
-pub(crate) fn added_text(feedback: Option<String>, context: Option<&str>) -> Option<String> {
-    let parts: Vec<String> = context
-        .map(|c| c.trim().to_string())
-        .into_iter()
-        .chain(feedback.map(|e| format!("Your previous action was illegal: {e}")))
-        .filter(|part| !part.is_empty())
-        .collect();
-    (!parts.is_empty()).then(|| parts.join("\n\n"))
-}
 
 /// Whether the gateway streamed. Some ignore `stream` and send one JSON body.
 pub(crate) fn is_event_stream(response: &reqwest::Response) -> bool {
@@ -109,12 +98,4 @@ mod tests {
         assert_eq!(lines.next(), None);
     }
 
-    #[test]
-    fn added_text_skips_what_is_empty() {
-        assert_eq!(added_text(None, Some("  ")), None);
-        assert_eq!(
-            added_text(Some("NoFuel".to_string()), Some("hold Tobruk")).as_deref(),
-            Some("hold Tobruk\n\nYour previous action was illegal: NoFuel")
-        );
-    }
 }
