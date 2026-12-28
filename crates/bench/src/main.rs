@@ -4,8 +4,9 @@
 
 use cna_engine::{compass_scenario, default_scenario, GameState, Hex, Side};
 use cna_models::{
-    build_agent, run_streaming_team, run_streaming_with_memory, run_session_id, Agent, AgentConfig,
-    MemoryAgent, MemoryClient, MemorySession, Participant, RecallMode,
+    build_agent, build_watched_agent, run_streaming_team, run_streaming_with_memory,
+    run_session_id, Agent, AgentConfig, Meter, MemoryAgent, MemoryClient, MemorySession,
+    Participant, RecallMode, Thought, Watcher,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -54,8 +55,8 @@ struct GameResult {
 }
 
 async fn run_game(
-    allied: Arc<dyn Agent>,
-    axis: Arc<dyn Agent>,
+    allied_config: AgentConfig,
+    axis_config: AgentConfig,
     seed: u64,
     turns: Option<u32>,
     scenario_id: Option<&str>,
@@ -72,8 +73,23 @@ async fn run_game(
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let session = run_session_id(&state.scenario_name, seed, started);
-    let allied_seat = Participant::named(allied.name());
-    let axis_seat = Participant::named(axis.name());
+    let allied_seat = Participant::from_config(&allied_config);
+    let axis_seat = Participant::from_config(&axis_config);
+
+    // Meter the model calls the way the server does, so a bench record carries
+    // the same tokens, cost and model time as a live game.
+    let meter = Arc::new(Meter::new());
+    let watched = |config: &AgentConfig, side: Side| -> Arc<dyn Agent> {
+        let meter = meter.clone();
+        let watcher: Watcher = Arc::new(move |thought| {
+            if let Thought::Done { usage, ms } = &thought {
+                meter.add(side, *usage, *ms);
+            }
+        });
+        Arc::from(build_watched_agent(config, Some(watcher)))
+    };
+    let allied = watched(&allied_config, Side::Allied);
+    let axis = watched(&axis_config, Side::Axis);
 
     let mut recorders: Vec<Arc<MemorySession>> = Vec::new();
     let (allied, axis) = match memory {
@@ -92,6 +108,10 @@ async fn run_game(
         None => (allied, axis),
     };
 
+    tokio::join!(
+        meter.learn_price(Side::Allied, &allied_config),
+        meter.learn_price(Side::Axis, &axis_config),
+    );
     let result =
         run_streaming_with_memory(state, allied, axis, &recorders, |_ev, _st| {}, |_d| {}).await;
     let stats = result.stats.clone();
@@ -99,6 +119,9 @@ async fn run_game(
     // The record names its own session: a replay of the same seed gets a new id,
     // so a demo or a probe cannot read the other game's week 19.
     record.session = Some(session.clone());
+    if meter.counted() {
+        record.usage = Some(meter.usage());
+    }
     GameResult {
         winner: stats.winner,
         turns: stats.turns,
@@ -262,18 +285,14 @@ fn parse_args() -> Args {
     args
 }
 
-fn load_agents(config: Option<PathBuf>) -> Vec<Arc<dyn Agent>> {
+fn load_configs(config: Option<PathBuf>) -> Vec<AgentConfig> {
     if let Some(path) = config {
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-        let configs: Vec<AgentConfig> = serde_json::from_str(&text)
-            .unwrap_or_else(|e| panic!("invalid agent config {}: {e}", path.display()));
-        configs.iter().map(|c| Arc::from(build_agent(c))).collect()
+        serde_json::from_str(&text)
+            .unwrap_or_else(|e| panic!("invalid agent config {}: {e}", path.display()))
     } else {
-        vec![
-            Arc::from(build_agent(&AgentConfig::mock("mock-a"))),
-            Arc::from(build_agent(&AgentConfig::mock("mock-b"))),
-        ]
+        vec![AgentConfig::mock("mock-a"), AgentConfig::mock("mock-b")]
     }
 }
 
@@ -415,9 +434,9 @@ async fn main() {
     }
 
     let scenario_id = Arc::new(args.scenario.clone());
-    let players = load_agents(args.config);
+    let configs = load_configs(args.config);
 
-    if players.len() < 2 {
+    if configs.len() < 2 {
         eprintln!("need at least 2 agents");
         std::process::exit(1);
     }
@@ -425,8 +444,8 @@ async fn main() {
     // Build the schedule and spawn all games concurrently.
     let mut schedule: Vec<(usize, usize, u64)> = Vec::new();
     let mut seed = args.seed;
-    for i in 0..players.len() {
-        for j in (i + 1)..players.len() {
+    for i in 0..configs.len() {
+        for j in (i + 1)..configs.len() {
             for g in 0..args.games {
                 let (ai, bi) = if g % 2 == 0 { (i, j) } else { (j, i) };
                 schedule.push((ai, bi, seed));
@@ -438,21 +457,21 @@ async fn main() {
     let handles: Vec<_> = schedule
         .iter()
         .map(|&(ai, bi, s)| {
-            let allied = players[ai].clone();
-            let axis = players[bi].clone();
-            let an = players[ai].name().to_string();
-            let bn = players[bi].name().to_string();
+            let allied_config = configs[ai].clone();
+            let axis_config = configs[bi].clone();
+            let an = allied_config.name.clone();
+            let bn = axis_config.name.clone();
             let memory = memory.clone();
             let scenario_id = scenario_id.clone();
             tokio::spawn(async move {
-                let r = run_game(allied, axis, s, args.turns, scenario_id.as_deref(), args.compass, memory.as_deref()).await;
+                let r = run_game(allied_config, axis_config, s, args.turns, scenario_id.as_deref(), args.compass, memory.as_deref()).await;
                 (s, an, bn, r)
             })
         })
         .collect();
 
     // Apply Elo in schedule order (deterministic).
-    let mut elo: Vec<f64> = vec![1500.0; players.len()];
+    let mut elo: Vec<f64> = vec![1500.0; configs.len()];
     let k = 32.0;
     std::fs::create_dir_all("games").ok();
 
@@ -483,10 +502,10 @@ async fn main() {
     }
 
     // Final ranking.
-    let mut rank: Vec<(usize, f64)> = (0..players.len()).map(|i| (i, elo[i])).collect();
+    let mut rank: Vec<(usize, f64)> = (0..configs.len()).map(|i| (i, elo[i])).collect();
     rank.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
     println!("\n=== Elo ranking ===");
     for (i, (idx, rating)) in rank.iter().enumerate() {
-        println!("{}. {:>12}  {:.0}", i + 1, players[*idx].name(), rating);
+        println!("{}. {:>12}  {:.0}", i + 1, configs[*idx].name, rating);
     }
 }
