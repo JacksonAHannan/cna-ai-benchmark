@@ -283,6 +283,7 @@ button.log-row:hover { color: var(--link); }
 .sea-level { position: absolute; right: var(--gutter); bottom: 12px; color: var(--muted); font-size: 15px; pointer-events: none; }
 .league-columns { gap: 56px clamp(40px, 5vw, 80px); padding-top: 40px; padding-bottom: 80px; }
 .league-table { flex: 1 1 600px; min-width: 0; }
+.league-group { margin-bottom: 20px; }
 .league-usage { flex: 1 1 100%; min-width: 0; }
 .league-usage table { width: 100%; min-width: 720px; }
 .league-usage td { font-variant-numeric: tabular-nums; }

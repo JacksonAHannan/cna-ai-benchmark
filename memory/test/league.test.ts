@@ -4,12 +4,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { League, resultFor } from '../src/league.ts';
+import type { GameResult } from '../src/league.ts';
 
 function league(): League {
   return League.open(join(mkdtempSync(join(tmpdir(), 'league-')), 'league.rl'));
 }
 
-const game = (id: string, winner: 'Allied' | 'Axis' | null, allied: string, axis: string) => ({
+const game = (
+  id: string,
+  winner: 'Allied' | 'Axis' | null,
+  allied: string,
+  axis: string,
+  more: Partial<GameResult> = {},
+): GameResult => ({
   id,
   scenario: 'compass',
   seed: 5,
@@ -39,6 +46,7 @@ const game = (id: string, winner: 'Allied' | 'Axis' | null, allied: string, axis
       mode: 'graph',
     },
   ],
+  ...more,
 });
 
 test('a game is a node and each player an edge into it', () => {
@@ -73,4 +81,59 @@ test('with no winner both players draw', () => {
   assert.equal(resultFor('Allied', null), 'draw');
   assert.equal(resultFor('Axis', 'Axis'), 'win');
   assert.equal(resultFor('Allied', 'Axis'), 'loss');
+});
+
+test('player comparisons can be grouped by scenario and length', () => {
+  const l = league();
+  l.record(game('g1', 'Axis', 'p-a', 'p-b'));
+  l.record(game('g2', 'Allied', 'p-a', 'p-b', {
+    scenario: "Graziani's Offensive (\u00a760)",
+    scenarioId: 'graziani',
+    turns: 6,
+    horizon: 6,
+  }));
+  assert.deepEqual(l.groups(), [
+    { scenario_id: 'compass', scenario: 'compass', horizon: 12 },
+    { scenario_id: 'graziani', scenario: "Graziani's Offensive (\u00a760)", horizon: 6 },
+  ]);
+  assert.equal(l.leaderboard().find((r) => r.player === 'p-a')!.games, 2);
+  const short = l.leaderboard('graziani', 6).find((r) => r.player === 'p-a')!;
+  assert.deepEqual([short.games, short.wins, short.draws], [1, 1, 0]);
+  l.close();
+});
+
+const oldGame = (l: League, id: string, scenario: string, turns: number): void => {
+  l.store.write(
+    `MERGE (g:Game {id: $id})
+       ON CREATE SET g.scenario = $scenario, g.seed = 5, g.turns = $turns,
+                     g.winner = 'Axis', g.playedAt = datetime()
+     WITH g
+     MERGE (pl:Player {id: 'p-a'})
+       ON CREATE SET pl.name = 'p-a'
+     MERGE (pl)-[r:PLAYED]->(g)
+       SET r.side = 'Allied', r.result = 'loss', r.orders = 0, r.refused = 0`,
+    { id, scenario, turns },
+  );
+};
+
+test('an old game node without an id or horizon still groups by name and turns', () => {
+  const l = league();
+  oldGame(l, 'old', 'compass', 12);
+  assert.deepEqual(l.groups(), [{ scenario_id: 'compass', scenario: 'compass', horizon: 12 }]);
+  assert.equal(l.leaderboard('compass', 12)[0].games, 1);
+  l.close();
+});
+
+test('recording an old node again fills in its stable scenario id and horizon', () => {
+  const l = league();
+  oldGame(l, 'old', 'campaign', 20);
+  l.record(game('old', 'Axis', 'p-a', 'p-b', {
+    scenario: 'campaign',
+    scenarioId: 'campaign',
+    turns: 20,
+    horizon: 111,
+  }));
+  assert.deepEqual(l.groups(), [{ scenario_id: 'campaign', scenario: 'campaign', horizon: 111 }]);
+  assert.equal(l.leaderboard('campaign', 111)[0].games, 1);
+  l.close();
 });

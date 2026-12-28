@@ -1342,10 +1342,12 @@ pub async fn post_league(memory_url: Option<&str>, record: &crate::GameRecord) {
         return;
     }
     let body = serde_json::json!({
-        "id": format!("{}-{}", record.seed, record.turns),
+        "id": format!("{}-{}-{}", record.scenario_id, record.seed, record.turns),
+        "scenario_id": record.scenario_id,
         "scenario": record.scenario,
         "seed": record.seed,
         "turns": record.turns,
+        "horizon": record.horizon,
         "winner": record.winner.map(|w| w.to_string()),
         "players": players,
     });

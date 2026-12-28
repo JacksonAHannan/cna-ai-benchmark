@@ -35,8 +35,10 @@ export interface PlayerResult {
 export interface GameResult {
   id: string;
   scenario: string;
+  scenarioId?: string;
   seed: number;
   turns: number;
+  horizon?: number;
   winner: Side | null;
   /** ISO timestamp. */
   playedAt: string;
@@ -46,10 +48,14 @@ export interface GameResult {
 const WRITE_GAME = `
 MERGE (g:Game {id: $id})
   ON CREATE SET g.scenario = $scenario,
+                g.scenarioId = $scenarioId,
                 g.seed = $seed,
                 g.turns = $turns,
+                g.horizon = $horizon,
                 g.winner = $winner,
                 g.playedAt = datetime($playedAt)
+  ON MATCH SET g.scenarioId = coalesce(g.scenarioId, $scenarioId),
+               g.horizon = coalesce(g.horizon, $horizon)
 WITH g
 UNWIND $players AS p
 MERGE (pl:Player {id: p.player})
@@ -72,6 +78,8 @@ RETURN g.id AS id`;
  */
 const LEADERBOARD = `
 MATCH (pl:Player)-[r:PLAYED]->(g:Game)
+WHERE ($scenario IS NULL OR coalesce(g.scenarioId, g.scenario) = $scenario)
+  AND ($horizon IS NULL OR coalesce(g.horizon, g.turns) = $horizon)
 RETURN pl.id AS player,
        any(m IN collect(r.model) WHERE m IS NOT NULL AND m <> '') AS model_known,
        collect(DISTINCT r.model) AS models,
@@ -85,6 +93,22 @@ RETURN pl.id AS player,
        sum(coalesce(r.blocks, 0)) AS blocks,
        sum(coalesce(r.learned, 0)) AS learned
 ORDER BY wins DESC, games DESC, player`;
+
+/** The scenario and length each group of games was played under. */
+const LEADERBOARD_GROUPS = `
+MATCH (g:Game)
+RETURN DISTINCT coalesce(g.scenarioId, g.scenario) AS scenario_id,
+                coalesce(g.scenario, g.scenarioId) AS scenario,
+                coalesce(g.horizon, g.turns) AS horizon
+ORDER BY scenario_id, horizon`;
+
+export interface LeaderGroup {
+  /** Stable scenario id, or the display name for games stored before ids. */
+  scenario_id: string;
+  /** Display name for this group. */
+  scenario: string;
+  horizon: number;
+}
 
 export interface LeaderRow {
   player: string;
@@ -115,8 +139,10 @@ export class League {
     this.store.write(WRITE_GAME, {
       id: game.id,
       scenario: game.scenario,
+      scenarioId: game.scenarioId ?? null,
       seed: game.seed,
       turns: game.turns,
+      horizon: game.horizon ?? game.turns,
       winner: game.winner,
       playedAt: game.playedAt,
       players: game.players.map((p) => ({
@@ -134,8 +160,15 @@ export class League {
     });
   }
 
-  leaderboard(): LeaderRow[] {
-    return this.store.all<LeaderRow>(LEADERBOARD);
+  leaderboard(scenario?: string, horizon?: number): LeaderRow[] {
+    return this.store.all<LeaderRow>(LEADERBOARD, {
+      scenario: scenario ?? null,
+      horizon: horizon ?? null,
+    });
+  }
+
+  groups(): LeaderGroup[] {
+    return this.store.all<LeaderGroup>(LEADERBOARD_GROUPS);
   }
 
   close(): void {

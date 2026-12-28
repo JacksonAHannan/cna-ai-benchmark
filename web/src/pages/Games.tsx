@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { PlayerInfo, Side } from '../types';
 import type { Campaign } from '../campaign.ts';
 import { resultText, whereabouts } from '../campaign.ts';
-import { getJson, listPlayers, messageOf, sendJson, useLiveGame, useOpening, usePolled, useReplay } from '../data.ts';
+import { getJson, listPlayers, listScenarios, messageOf, scenarioChoiceLabel, sendJson, useLiveGame, useOpening, usePolled, useReplay } from '../data.ts';
 import type { GameRow, ReplayRow } from '../data.ts';
 import Picker from '../Picker';
 import { go, link } from '../route.ts';
@@ -58,8 +58,8 @@ function Hero({ live, last }: { live: GameRow | null; last: ReplayRow | null }) 
           <>
             <div className="hero-kicker">
               {live
-                ? `${live.running ? 'Playing now' : 'Paused'}, week ${Math.max(1, week)} of ${campaign?.horizon ?? 111}`
-                : `Last game, ${last!.turns} weeks`}
+                ? `${live.scenario} · ${live.running ? 'Playing now' : 'Paused'}, week ${Math.max(1, week)} of ${campaign?.horizon ?? live.horizon}`
+                : `Last game, ${last!.scenario}, ${last!.turns} weeks`}
             </div>
             <h1>
               <span className="axis-text">{axis}</span>
@@ -91,20 +91,27 @@ function Hero({ live, last }: { live: GameRow | null; last: ReplayRow | null }) 
 function NewGame({ players }: { players: PlayerInfo[] }) {
   const [axis, setAxis] = useState('');
   const [allied, setAllied] = useState('');
+  const [scenario, setScenario] = useState('');
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
+  const scenarios = usePolled(listScenarios);
   useEffect(() => {
     if (!players.length) return;
     const known = (id: string): boolean => players.some((p) => p.id === id);
     setAxis((id) => (known(id) ? id : players[0].id));
     setAllied((id) => (known(id) ? id : (players[1] ?? players[0]).id));
   }, [players]);
+  useEffect(() => {
+    const list = scenarios.value ?? [];
+    if (!list.length) return;
+    setScenario((id) => (list.some((s) => s.id === id) ? id : (list.find((s) => s.id === 'campaign') ?? list[0]).id));
+  }, [scenarios.value]);
 
   const start = async (): Promise<void> => {
     setStarting(true);
     setError('');
     try {
-      const { id } = await sendJson<{ id: number }>('POST', '/api/games', { allied, axis });
+      const { id } = await sendJson<{ id: number }>('POST', '/api/games', { allied, axis, scenario });
       // A new game waits at its first week until it is told to play.
       await sendJson('POST', `/api/games/${id}/play`);
       go(link.live(id));
@@ -115,15 +122,17 @@ function NewGame({ players }: { players: PlayerInfo[] }) {
   };
 
   const choices = players.map((p) => ({ value: p.id, label: p.name }));
+  const scenarioChoices = (scenarios.value ?? []).map((s) => ({ value: s.id, label: scenarioChoiceLabel(s) }));
   return (
     <section className="new-game">
       <h2>New game</h2>
       <div className="stack">
+        <Picker className="field" label="Scenario" value={scenario} choices={scenarioChoices} onChange={setScenario} />
         <Picker className="field axis-text" label="Axis" value={axis} choices={choices} onChange={setAxis} />
         <Picker className="field allied-text" label="Allied" value={allied} choices={choices} onChange={setAllied} />
-        {error && <Notice>{error}</Notice>}
+        {(error || scenarios.error) && <Notice>{error || scenarios.error}</Notice>}
         <div className="actions">
-          <button className="go" disabled={starting || !axis || !allied} onClick={() => void start()}>
+          <button className="go" disabled={starting || !axis || !allied || !scenario} onClick={() => void start()}>
             {starting ? 'Starting' : 'Start game'}
           </button>
           <button
@@ -184,6 +193,7 @@ export default function Games() {
                   <tr>
                     <th scope="col">Axis</th>
                     <th scope="col">Allied</th>
+                    <th scope="col">Scenario</th>
                     <th scope="col">Score</th>
                     <th scope="col">Weeks</th>
                     <th scope="col"><span className="sr-only">Open</span></th>
@@ -194,6 +204,7 @@ export default function Games() {
                     <tr key={row.file}>
                       <td>{name(row, 'Axis')}</td>
                       <td>{name(row, 'Allied')}</td>
+                      <td>{row.scenario}</td>
                       <td>{row.cancelled ? 'Cancelled' : scoreText(row)}</td>
                       <td>{row.turns}</td>
                       <td className="row-links">

@@ -162,6 +162,7 @@ export default function Report({ file }: { file: string }) {
                 )}
               </h1>
               <p>
+                {row?.scenario ? `${row.scenario}. ` : ''}
                 {key ? `Turning point, week ${key.turn}: ${/^(Axis|Allies) /.test(key.title) ? 'the ' : ''}${key.title}.` : `The game ran for ${last} weeks.`}
               </p>
               <a className="go" href={link.replay(file)}>Watch replay</a>

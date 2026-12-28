@@ -26,10 +26,29 @@ export async function sendJson<T>(method: 'POST' | 'PUT' | 'DELETE', url: string
 
 export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+export interface ScenarioInfo {
+  id: string;
+  name: string;
+  turns: number;
+  start_year: number;
+  start_month: number;
+}
+
+export const scenarioWeeks = (turns: number): string => `${turns} ${turns === 1 ? 'week' : 'weeks'}`;
+
+export const scenarioChoiceLabel = (scenario: ScenarioInfo): string =>
+  `${scenario.name}, ${scenarioWeeks(scenario.turns)}`;
+
+export const listScenarios = (): Promise<ScenarioInfo[]> =>
+  getJson<{ scenarios: ScenarioInfo[] }>('/api/scenarios').then((body) => body.scenarios);
+
 export interface GameRow {
   id: number;
   allied: string;
   axis: string;
+  scenario_id: string;
+  scenario: string;
+  horizon: number;
   turn: number;
   stage: number;
   waiting: boolean;
@@ -49,6 +68,8 @@ export interface Seat {
 export interface ReplayRow {
   file: string;
   finished_ms: number;
+  scenario_id: string;
+  scenario: string;
   allied: Seat;
   axis: Seat;
   winner: Side | null;
@@ -82,6 +103,9 @@ export interface TournamentInfo {
   id: number;
   name: string;
   created_ms: number;
+  scenario_id: string;
+  scenario: string;
+  horizon: number;
   both_sides: boolean;
   keep_memory: boolean;
   players: { id: string; name: string; model: string | null; memory: string | null }[];
@@ -139,6 +163,7 @@ interface Board {
 }
 
 const sceneOf = (board: Board): Scene => ({
+  scenario: board.scenario,
   map: board.map,
   objectives: board.objectives,
   depots: board.depots,

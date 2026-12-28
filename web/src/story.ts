@@ -110,6 +110,7 @@ export interface RecordFile {
 /** What a replay's snapshot says about the board: the map, who holds what, and
  *  the units the game opened with. */
 export interface Scene {
+  scenario?: string;
   map: GameMap | null;
   objectives: Hex[];
   depots: DepotView[];

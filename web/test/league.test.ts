@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { withThought } from '../src/data.ts';
-import { memoryPhrase, rankPlayers } from '../src/league.ts';
+import type { ReplayRow } from '../src/data.ts';
+import { memoryPhrase, rankPlayers, replayGroups } from '../src/league.ts';
 import { costText, money, shortCount, timeText, tokenText } from '../src/usage.ts';
 
 const seat = (name: string, memory: string | null = null) => ({ name, model: null, memory });
-const row = (axis: string, allied: string, winner: 'Axis' | 'Allied' | null) => ({
-  file: 'game_1.json', finished_ms: 0, axis: seat(axis, 'graph'), allied: seat(allied), winner,
+const row = (axis: string, allied: string, winner: 'Axis' | 'Allied' | null, more: Partial<ReplayRow> = {}) => ({
+  file: 'game_1.json', finished_ms: 0, scenario_id: 'campaign', scenario: 'The Campaign for North Africa (§64)',
+  axis: seat(axis, 'graph'), allied: seat(allied), winner,
   reason: 'ObjectiveControl', allied_score: 0, axis_score: 0, turns: 111, horizon: 111,
-  illegal_allied: 2, illegal_axis: 4, orders_allied: 0, orders_axis: 0,
+  illegal_allied: 2, illegal_axis: 4, orders_allied: 0, orders_axis: 0, ...more,
 });
 
 test('ratings follow the bench rule: 1500 to start, K of 32', () => {
@@ -26,6 +28,24 @@ test('a draw between equals moves nothing, and self-play is left out', () => {
 test('memory reads as a phrase', () => {
   assert.equal(memoryPhrase('graph'), 'graph memory');
   assert.equal(memoryPhrase('off'), 'no memory');
+});
+
+test('replays group by scenario and length, newest group first', () => {
+  const campaign = row('a', 'b', 'Axis', { finished_ms: 10 });
+  const short = row('a', 'b', 'Allied', {
+    finished_ms: 20, scenario_id: 'graziani', scenario: "Graziani's Offensive (§60)", horizon: 6, turns: 6,
+  });
+  const truncated = row('a', 'b', 'Axis', { horizon: 20 });
+  const groups = replayGroups([campaign, short, truncated]);
+  assert.deepEqual(groups.map((g) => [g.scenario_id, g.horizon, g.rows.length]), [
+    ['graziani', 6, 1],
+    ['campaign', 111, 1],
+    ['campaign', 20, 1],
+  ]);
+  const [campaignPlayers] = replayGroups([campaign, truncated])
+    .filter((g) => g.horizon === 111)
+    .map((g) => rankPlayers(g.rows));
+  assert.equal(campaignPlayers[0].games, 1);
 });
 
 const used = (more = {}) => ({

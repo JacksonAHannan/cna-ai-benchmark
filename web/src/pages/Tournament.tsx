@@ -8,7 +8,6 @@ import { MemoryGlyph } from './Leaderboard';
 
 type Entrant = TournamentInfo['players'][number];
 
-const HORIZON = 111;
 const fullName = (p: Entrant): string => `${p.name}, ${memoryPhrase(memoryMode(p.memory))}`;
 const wins = (g: TournamentGame): string => (g.winner ? `${g.winner} won` : 'Drawn');
 // A side can win by wiping the other out with the objectives level, so the
@@ -22,8 +21,8 @@ function cellText(g: TournamentGame): string {
   return outright(g) ? 'Won' : `${g.axis_score}–${g.allied_score}`;
 }
 
-function statusText(g: TournamentGame): string {
-  if (g.status === 'live') return `Playing now, week ${g.turns} of ${HORIZON}`;
+function statusText(g: TournamentGame, horizon: number): string {
+  if (g.status === 'live') return `Playing now, week ${g.turns} of ${horizon}`;
   if (g.status === 'failed') return `Stopped by an error${g.error ? `: ${g.error}` : ''}`;
   if (g.status === 'next') return 'Not played yet';
   const score = outright(g) ? ' outright' : `${g.winner ? ' ' : ', '}${g.axis_score} to ${g.allied_score}`;
@@ -98,7 +97,7 @@ function Matrix({ t, selected, onSelect }: { t: TournamentInfo; selected: Tourna
                     <button
                       className={`cell ${tone}`}
                       aria-pressed={g === selected}
-                      aria-label={`${fullName(p)} as Axis against ${fullName(q)} as Allied: ${statusText(g)}`}
+                      aria-label={`${fullName(p)} as Axis against ${fullName(q)} as Allied: ${statusText(g, t.horizon ?? 111)}`}
                       onClick={() => onSelect(g)}
                     >
                       {cellText(g)}
@@ -118,7 +117,7 @@ function SelectedGame({ t, g }: { t: TournamentInfo; g: TournamentGame }) {
   const href = g.status === 'live' && g.game_id !== null ? link.live(g.game_id) : g.status === 'done' && g.file ? link.report(g.file) : null;
   return (
     <div className="picked-game" aria-live="polite">
-      <div className="muted">{statusText(g)}</div>
+      <div className="muted">{statusText(g, t.horizon ?? 111)}</div>
       {([['axis-text', t.players[g.axis]], ['allied-text', t.players[g.allied]]] as const).map(([tone, p]) => (
         <div key={tone}>
           <div className={`picked-name ${tone}`}>{p.name}</div>
@@ -146,6 +145,7 @@ function PastTournaments({ list }: { list: TournamentInfo[] }) {
           <thead>
             <tr>
               <th scope="col">Tournament</th>
+              <th scope="col">Scenario</th>
               <th scope="col">Winner</th>
               <th scope="col">Points</th>
               <th scope="col">Games</th>
@@ -158,6 +158,7 @@ function PastTournaments({ list }: { list: TournamentInfo[] }) {
               return (
                 <tr key={t.id}>
                   <td><a href={link.tournament(t.id)}>{t.name}</a></td>
+                  <td>{t.scenario ?? t.scenario_id}</td>
                   <td>{!t.finished ? 'Not finished' : shared ? 'Shared' : fullName(first.player)}</td>
                   <td>{first.points} of {first.played}</td>
                   <td>{t.games.length}</td>
@@ -224,7 +225,7 @@ export default function Tournament({ id }: { id: string | null }) {
       <section className="cup-head">
         <div>
           <h1>{t.name}</h1>
-          <p>{progress(t)}</p>
+          <p>{t.scenario ?? t.scenario_id} · {progress(t)}</p>
         </div>
         <div className="actions">
           {t.running && !t.stopping && (

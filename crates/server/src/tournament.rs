@@ -53,11 +53,17 @@ pub struct Pairing {
     pub requeued: u32,
 }
 
+fn default_scenario_id() -> String {
+    "campaign".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Tournament {
     pub id: u64,
     pub name: String,
     pub created_ms: u64,
+    #[serde(default = "default_scenario_id")]
+    pub scenario_id: String,
     pub both_sides: bool,
     pub keep_memory: bool,
     pub players: Vec<Entrant>,
@@ -187,6 +193,7 @@ mod tests {
             id: 4,
             name: "Round robin 4".into(),
             created_ms: 0,
+            scenario_id: "campaign".into(),
             both_sides,
             keep_memory: false,
             players: Vec::new(),
@@ -260,5 +267,21 @@ mod tests {
         assert_eq!(loaded[0].games[0].status, GameStatus::Next);
         assert_eq!(loaded[0].games[0].game_id, None);
         assert!(!loaded[0].finished());
+    }
+
+    #[test]
+    fn an_old_tournament_without_a_scenario_uses_the_campaign() {
+        let dir = std::env::temp_dir().join(format!("cna-tournament-old-{}", std::process::id()));
+        let mut t = tournament(2, true);
+        t.scenario_id = "graziani".into();
+        t.save(&dir).unwrap();
+        let path = dir.join("4.json");
+        let mut saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        saved.as_object_mut().unwrap().remove("scenario_id");
+        std::fs::write(&path, serde_json::to_string(&saved).unwrap()).unwrap();
+        let loaded = load_all(&dir);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(loaded[0].scenario_id, "campaign");
     }
 }
