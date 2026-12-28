@@ -1064,11 +1064,21 @@ struct AppState {
 type ReplayCache = Arc<Mutex<HashMap<String, (std::time::SystemTime, u64, Value)>>>;
 
 fn depots_of(map: &Map) -> Vec<DepotView> {
+    depots_of_with(map, |h| {
+        map.get(h)
+            .and_then(|m| m.site.as_ref())
+            .and_then(|s| s.depot())
+            .map(|(side, _, _)| side)
+    })
+}
+
+fn depots_of_with(map: &Map, owner: impl Fn(Hex) -> Option<Side>) -> Vec<DepotView> {
     let mut out = Vec::new();
     for &h in &map.depots {
-        if let Some((side, name, capacity)) =
-            map.get(h).and_then(|m| m.site.as_ref()).and_then(|s| s.depot())
-        {
+        if let (Some(side), Some((_, name, capacity))) = (
+            owner(h),
+            map.get(h).and_then(|m| m.site.as_ref()).and_then(|s| s.depot()),
+        ) {
             out.push(DepotView {
                 hex: h,
                 name: name.to_string(),
@@ -1086,7 +1096,7 @@ fn snapshot(state: &GameState, allied: &str, axis: &str) -> WsMessage {
         horizon: state.turn_horizon,
         map: state.map.clone(),
         objectives: state.map.objectives.clone(),
-        depots: depots_of(&state.map),
+        depots: depots_of_with(&state.map, |h| state.depot_owner(h)),
         allied: allied.to_string(),
         axis: axis.to_string(),
         turn: state.turn,

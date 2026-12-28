@@ -692,11 +692,8 @@ impl GameState {
         }
 
         let target_is_enemy_depot = self
-            .map
-            .get(target)
-            .and_then(|m| m.site.as_ref())
-            .and_then(|s| s.depot())
-            .map(|(ds, _, _)| ds != side)
+            .depot_owner(target)
+            .map(|ds| ds != side)
             .unwrap_or(false);
 
         let mut supply_hit = 0;
@@ -822,7 +819,7 @@ mod tests {
             .find(|u| u.side == side && u.kind == UnitType::Air)
             .expect("active side has air")
             .id;
-        let depot = state.map.depots_of(side.other())[0];
+        let depot = state.depots_of(side.other())[0];
         let before = state.depot_damage.get(&depot).copied().unwrap_or(0);
         assert!(state
             .apply(side, &Action::Bomb { squadron, target: depot })
