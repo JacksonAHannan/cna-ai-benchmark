@@ -14,7 +14,7 @@ everything that happens.
 
 - **A pure, deterministic rules engine** (`crates/engine`) — 3-Operations-Stage weekly turns with
   per-stage initiative, 4-resource supply (fuel/ammo/stores/water) with fuel **evaporation**
-  (6%, 9% for Commonwealth) and the Italian **pasta-water rule**, a differential CRT, strategic
+  (6%, 9% for Commonwealth through Aug 1941) and the Italian **pasta-water rule**, a differential CRT, strategic
   air (recon/bombing/interception), naval convoy supply, and **fog of war**.
 - **Provider-agnostic model adapter** (`crates/models`) — OpenAI, Anthropic, any OpenAI-compatible
   endpoint (open weights via Ollama/vLLM), plus a deterministic offline `Mock` baseline.

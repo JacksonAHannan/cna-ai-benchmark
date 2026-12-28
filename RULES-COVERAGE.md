@@ -23,7 +23,7 @@ implemented.
 | Prisoners / capture | faithful | Shared §15.89 table (10/25/33/50/50/75%) resolves captured fraction of losses |
 | Engaged contact | faithful | Attacker's Engaged result locks both sides in contact; engaged units can only attack |
 | Hex movement + terrain costs | faithful | Exact §8.37 chart: full terrain set (clear/gravel, desert, rough, mountain, salt marsh, heavy vegetation, delta, swamp, escarpment) + motorized/non-motorized costs + assault-defense shifts |
-| Fuel evaporation per turn | faithful | 6% baseline / 9% Commonwealth through Aug 1941 (research-corrected §49.3); hot-weather +5% not modeled |
+| Fuel evaporation per turn | faithful | 6% baseline / 9% Commonwealth through Aug 1941, rounded down (research-corrected §49.3); hot-weather +5% and depot-stock evaporation not modeled |
 | Italian extra water demand ("pasta rule") | faithful | +1 water for Italian battalions; waterless units can't move/attack, defend at half strength |
 | Supply: fuel/ammo/stores/water | faithful | 4 resources, per-depot stock depleted by draw, resource weights (§54.5), truck/dump/rail chart data |
 | Water sources | faithful | Oases and major cities provide unlimited water (§52); wells/pipelines pending |

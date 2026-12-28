@@ -135,7 +135,7 @@ One week is three Operations Stages; initiative is rolled per stage, so a turn m
 
 WHAT YOUR UNITS ARE
 - Movement points (`movement`) are the week's budget; terrain costs vary; a unit that is out of supply moves at half rate and loses strength every week.
-- `fuel` is for vehicles only; it evaporates (6% a week, 9% for Commonwealth) and a vehicle with no fuel cannot move. Infantry marches on its feet.
+- `fuel` is for vehicles only; it evaporates (6% a week, 9% for Commonwealth through August 1941) and a vehicle with no fuel cannot move. Infantry marches on its feet.
 - `water` is a separate stock; a vehicle with no water cannot move either. Italian units also draw water for pasta.
 - `ammo` is needed to attack; `missions` are air sorties.
 - `organization` and `morale` shift the assault columns: close assault favours the bigger formation and the better morale, and a 2:1 raw-strength edge is +2 columns.

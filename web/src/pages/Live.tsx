@@ -575,7 +575,7 @@ function UnitPanel({ campaign, unit, detail, onClose }: { campaign: Campaign; un
     known?.nationality === 'Italian'
       ? 'Draws 1 extra water each week to cook pasta.'
       : unit.side === 'Allied' && vehicles
-        ? 'Loses more fuel to evaporation than Axis units do.'
+        ? 'Loses 9% of its fuel to evaporation each week through August 1941, then 6%.'
         : '';
   return (
     <aside className="panel unit-panel" aria-label="Unit">

@@ -48,11 +48,18 @@ impl Nationality {
     }
 
     /// Fuel evaporation % per Game-Turn (research-corrected — the popular 3%/7%
-    /// account is not the printed rule; see docs/cna-rules.md §49.3). Commonwealth
-    /// (British + Commonwealth) 9%, all others 6%.
-    pub fn fuel_evaporation_percent(self) -> u8 {
+    /// account is not the printed rule; see docs/cna-rules.md §49.3). British and
+    /// Commonwealth units use 9% from September 1940 through August 1941, then 6%;
+    /// all others use 6% throughout.
+    pub fn fuel_evaporation_percent(self, year: u32, month: u32) -> u8 {
         match self {
-            Nationality::British | Nationality::Commonwealth => 9,
+            Nationality::British | Nationality::Commonwealth => {
+                if (year == 1940 && month >= 9) || (year == 1941 && month <= 8) {
+                    9
+                } else {
+                    6
+                }
+            }
             Nationality::German | Nationality::Italian => 6,
         }
     }
@@ -63,6 +70,32 @@ impl Nationality {
         match self {
             Nationality::Italian => (9, 12),
             Nationality::British | Nationality::Commonwealth | Nationality::German => (12, 16),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commonwealth_evaporation_changes_after_august_1941() {
+        for nationality in [Nationality::British, Nationality::Commonwealth] {
+            assert_eq!(nationality.fuel_evaporation_percent(1940, 8), 6);
+            assert_eq!(nationality.fuel_evaporation_percent(1940, 9), 9);
+            assert_eq!(nationality.fuel_evaporation_percent(1940, 12), 9);
+            assert_eq!(nationality.fuel_evaporation_percent(1941, 8), 9);
+            assert_eq!(nationality.fuel_evaporation_percent(1941, 9), 6);
+            assert_eq!(nationality.fuel_evaporation_percent(1942, 10), 6);
+        }
+    }
+
+    #[test]
+    fn axis_evaporation_is_always_six_percent() {
+        for nationality in [Nationality::German, Nationality::Italian] {
+            assert_eq!(nationality.fuel_evaporation_percent(1940, 9), 6);
+            assert_eq!(nationality.fuel_evaporation_percent(1941, 8), 6);
+            assert_eq!(nationality.fuel_evaporation_percent(1941, 9), 6);
         }
     }
 }
