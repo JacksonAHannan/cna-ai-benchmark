@@ -287,7 +287,7 @@ pub fn full_map() -> Map {
 /// printed `ccrr` coordinates (docs/data/compass-setup.md, map-features.md).
 /// Unit strengths/morale are placeholders pending full OB wiring.
 pub fn compass_scenario() -> Scenario {
-    let (mut theatre, units) = compass_base(Theatre::new());
+    let (mut theatre, units) = compass_base(Theatre::opened());
     let (allied, axis) = (Side::Allied, Side::Axis);
     let (br, cw, ita) = (Nationality::British, Nationality::Commonwealth, Nationality::Italian);
     let (div, bde) = (Organization::Division, Organization::Brigade);
@@ -689,7 +689,7 @@ pub fn desert_fox_scenario() -> Scenario {
         units,
         reinforcements,
         trucks,
-    } = desert_fox_base(Theatre::new());
+    } = desert_fox_base(Theatre::opened());
 
     // §61.8: whoever holds Tobruk wins the Race for Tobruk; Bardia is what turns
     // a win into a decisive one, and Benghazi-Tobruk-Bardia plus two places in
@@ -844,7 +844,7 @@ fn desert_fox_base(mut theatre: Theatre) -> DesertFox {
 /// relieved Tobruk. GT57 OS3 to GT65 OS1 — 8 turns, November 1941 to January
 /// 1942. Every Commonwealth deployment is printed "within 1 hex of" its hex.
 pub fn crusader_scenario() -> Scenario {
-    let mut theatre = Theatre::new();
+    let mut theatre = Theatre::opened();
     theatre.port('A', 48, 27, Side::Axis, "Benghazi", 500);
     theatre.port('B', 59, 25, Side::Axis, "Derna", 100);
     theatre.port('C', 48, 7, Side::Allied, "Tobruk", 300);
@@ -987,9 +987,10 @@ pub fn crusader_scenario() -> Scenario {
 /// TOE-point tiebreak that decides a tactical victory.
 ///
 /// Superseded by `last-chance` and `long-retreat`, which are the two scenarios
-/// the group actually prints. It stays loadable because games were recorded on it.
+/// the group actually prints. It stays loadable under its old id and uses the
+/// same opened coast as the listed scenarios.
 pub fn el_alamein_scenario() -> Scenario {
-    let (mut theatre, units, trucks) = alamein_base(Theatre::new());
+    let (mut theatre, units, trucks) = alamein_base(Theatre::opened());
     theatre.objective('E', 36, 13, "Alexandria");
     theatre.objective('E', 37, 14, "Alexandria");
 

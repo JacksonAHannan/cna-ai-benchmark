@@ -579,7 +579,16 @@ mod tests {
                 .map(|p| p.hexes[0]),
             _ => None,
         };
-        found.unwrap_or_else(|| panic!("no place called {name}"))
+        found
+            .or_else(|| {
+                state
+                    .map
+                    .hexes
+                    .iter()
+                    .find(|m| m.name.as_deref() == Some(name))
+                    .map(|m| m.hex)
+            })
+            .unwrap_or_else(|| panic!("no place called {name}"))
     }
 
     #[test]
@@ -795,7 +804,12 @@ mod tests {
         }
     }
 
-    const PRINTED: [&str; 5] = [
+    /// Every listed scenario played on the full transcribed map. `compass` is
+    /// excluded: it has its own hand-built reduced map.
+    const FULL_MAP: [&str; 8] = [
+        "compass-full",
+        "desert-fox",
+        "crusader",
         "graziani",
         "last-chance",
         "long-retreat",
@@ -807,6 +821,14 @@ mod tests {
     #[test]
     fn garrisons_open_on_the_ports_they_are_printed_in() {
         for (id, name, port) in [
+            ("compass-full", "Tobruk Garrison", "Tobruk"),
+            ("compass-full", "Benghazi Garrison", "Benghazi"),
+            ("compass-full", "Bardia Garrison", "Bardia"),
+            ("compass-full", "Derna Garrison", "Derna"),
+            ("compass-full", "Mersa Matruh Garrison", "Mersa Matruh"),
+            ("desert-fox", "Tobruk Fortress (26th Aus Bde)", "Tobruk"),
+            ("desert-fox", "Mersa Matruh Garrison", "Mersa Matruh"),
+            ("crusader", "Bardia Garrison", "Bardia"),
             ("graziani", "Tobruk Garrison", "Tobruk"),
             ("campaign", "Tobruk Garrison", "Tobruk"),
             ("campaign", "Derna Garrison", "Derna"),
@@ -826,7 +848,7 @@ mod tests {
     /// A depot nobody can stand on supplies its first owner for the whole war.
     #[test]
     fn every_depot_stands_on_ground_a_unit_can_take() {
-        for id in PRINTED {
+        for id in FULL_MAP {
             let state = game(id);
             for &hex in &state.map.depots {
                 let cell = state.map.get(hex).unwrap();
@@ -842,7 +864,7 @@ mod tests {
 
     #[test]
     fn objectives_have_names_of_their_own() {
-        for id in PRINTED {
+        for id in FULL_MAP {
             let state = game(id);
             let mut seen = HashSet::new();
             for &hex in &state.map.objectives {
@@ -944,16 +966,10 @@ mod tests {
     /// place no unit can walk to is points nobody can score.
     #[test]
     fn every_place_that_decides_a_game_can_be_walked_to() {
-        for id in [
-            "graziani",
-            "last-chance",
-            "long-retreat",
-            "campaign",
-            "campaign-rommel",
-        ] {
+        for id in FULL_MAP.into_iter().chain(["el-alamein"]) {
             let state = game(id);
             let mut wanted: Vec<Hex> = match &state.rules.ending {
-                Ending::Majority => Vec::new(),
+                Ending::Majority => state.map.objectives.clone(),
                 Ending::Points { places, .. } => {
                     places.iter().flat_map(|p| p.place.hexes.clone()).collect()
                 }
