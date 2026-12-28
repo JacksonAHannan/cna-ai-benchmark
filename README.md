@@ -18,9 +18,9 @@ cp .env.example .env   # ports, URLs and model settings for this machine
 # Benchmark: two mock players, no API key needed
 cargo run -p cna-bench -- --games 2 --seed 42
 
-# Web app: http://127.0.0.1:8080
-(cd web && npm install && npm run build)
-cargo run -p cna-server
+# Web app and memory service: http://127.0.0.1:8080 (set CNA_ADDR in .env for LAN access; no authentication)
+just setup
+just serve
 ```
 
 A setup wizard in the web app adds a provider and players. From there you can run games and
