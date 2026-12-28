@@ -125,7 +125,7 @@ pub fn build_watched_agent(config: &AgentConfig, watcher: Option<Watcher>) -> Bo
 pub const ACTION_SCHEMA_DOC: &str = r#"You are the commander of one side in a digital adaptation of SPI's "The Campaign for North Africa": the Western Desert, 1940-42, weekly turns. The war is about the coast road and its ports. Supply comes from ports along the coast; whoever holds the ports can push, and whoever outruns them stalls in the desert.
 
 HOW YOU PLAY
-You receive a JSON observation and respond with a JSON ARRAY of actions - your whole plan for this week, in order. Move several units, attack, recon, then endTurn. Raw JSON only, no prose, no fences.
+You receive a JSON observation. Your reply should include your whole plan for this week as a JSON ARRAY of actions, in order - move several units, attack, recon, then endTurn. Write whatever else you want to say alongside it; the engine reads the actions from the JSON array.
 
 WHAT WINNING MEANS
 The observation's `victory` says exactly how this game is judged; read it first. In most scenarios the side holding more named objectives at the final turn wins and a tie is a draw: there, holding an objective you already hold is worth nothing and taking one your opponent holds is worth two. Other scenarios score places by points, or name the places each side must hold, and then only a unit in supply standing on the place counts. Objectives change hands only when a unit stands on the hex, and they do not change back on their own. Check `objectives`: each carries a `name`, who `held_by`, and `distance` from your nearest unit. If you spend a week without moving toward an objective you hold fewer of, you are losing ground.
@@ -171,7 +171,13 @@ READING THE OBSERVATION
 - `terrain` is the same map at full resolution if you need exact hexes: terrain row = r - terrainOrigin[0], column = q + (r - (r&1))/2 - terrainOrigin[1]. Codes: S sea, . clear, D desert, G rough, M mountain, L salt marsh, B rock, F vegetation, A delta, W swamp, E escarpment, R road, T track, C coast, O oasis, V village, K city.
 - `role_views` partitions your units by staff role. You are the whole staff.
 
-IMPORTANT: Respond with raw JSON only - no XML, no markdown code fences, no HTML/XML tags, no surrounding prose."#;
+IMPORTANT: Your reply must contain the plan as a JSON array of actions so the engine can read it."#;
+
+/// The prompt as a spectator sees it: the system instructions and the user
+/// message of one call, labelled.
+pub fn shown_prompt(system: &str, user: &str) -> String {
+    format!("## System\n{}\n\n## User\n{}", system.trim(), user.trim())
+}
 
 pub fn build_user_prompt(
     obs_json: &str,
@@ -225,51 +231,25 @@ pub fn parse_action(content: &str) -> Result<Action, ModelError> {
 /// harness could not read the envelope: those are different failures and only one
 /// of them is worth measuring.
 pub fn parse_plan(content: &str) -> Result<Vec<Action>, ModelError> {
-    let trimmed = content.trim();
-    // 1. Direct array, then the same array with alias fields rewritten.
-    if let Ok(actions) = serde_json::from_str::<Vec<Action>>(trimmed) {
-        if !actions.is_empty() {
-            return Ok(actions);
-        }
+    if let Some(actions) = plan_from_json(content.trim()) {
+        return Ok(actions);
     }
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
-        if let Some(actions) = actions_from_value(&value) {
-            return Ok(actions);
-        }
-    }
-    // 2. Single action object → wrap in a one-element plan.
-    if let Ok(action) = serde_json::from_str::<Action>(trimmed) {
-        return Ok(vec![action]);
-    }
-    // 3. First `[...]` embedded in noise.
-    if let (Some(start), Some(end)) = (content.find('['), content.rfind(']')) {
-        if end > start {
-            if let Ok(actions) = serde_json::from_str::<Vec<Action>>(&content[start..=end]) {
-                if !actions.is_empty() {
-                    return Ok(actions);
-                }
-            }
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&content[start..=end]) {
-                if let Some(actions) = actions_from_value(&value) {
+    // Complete JSON blocks embedded in prose, in the order they appear. A stray
+    // bracket in prose does not hide the plan: a block that yields no actions
+    // is skipped and scanning resumes at the next character.
+    let bytes = content.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if matches!(bytes[i], b'[' | b'{') {
+            if let Some(end) = json_block_end(content, i) {
+                if let Some(actions) = plan_from_json(&content[i..=end]) {
                     return Ok(actions);
                 }
             }
         }
+        i += 1;
     }
-    // 4. First `{...}` embedded in noise → single action.
-    if let (Some(start), Some(end)) = (content.find('{'), content.rfind('}')) {
-        if end > start {
-            if let Ok(action) = serde_json::from_str::<Action>(&content[start..=end]) {
-                return Ok(vec![action]);
-            }
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&content[start..=end]) {
-                if let Some(actions) = actions_from_value(&value) {
-                    return Ok(actions);
-                }
-            }
-        }
-    }
-    // 5. XML `<parameter>` form → single action.
+    // XML `<parameter>` form → single action.
     if let Some(v) = xml_parameters_to_json(content) {
         if let Ok(action) = serde_json::from_value(v) {
             return Ok(vec![action]);
@@ -279,6 +259,53 @@ pub fn parse_plan(content: &str) -> Result<Vec<Action>, ModelError> {
     Err(ModelError::Parse(format!("no valid action plan in: {snippet}…")))
 }
 
+
+/// A plan held in a direct JSON array or object, including the alias
+/// spellings and the `{"actions": [...]}` wrapper.
+fn plan_from_json(text: &str) -> Option<Vec<Action>> {
+    if let Ok(actions) = serde_json::from_str::<Vec<Action>>(text) {
+        if !actions.is_empty() {
+            return Some(actions);
+        }
+    }
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    actions_from_value(&value)
+}
+
+/// End of the balanced JSON block that starts at `start` (a `{` or `[`),
+/// respecting strings and escapes. None while the block is unterminated.
+fn json_block_end(content: &str, start: usize) -> Option<usize> {
+    let mut closers: Vec<u8> = Vec::new();
+    let mut quoted = false;
+    let mut escaped = false;
+    for (i, &b) in content.as_bytes().iter().enumerate().skip(start) {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                quoted = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => quoted = true,
+            b'[' => closers.push(b']'),
+            b'{' => closers.push(b'}'),
+            b']' | b'}' => {
+                if closers.pop() != Some(b) {
+                    return None;
+                }
+                if closers.is_empty() {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
 
 /// Read a plan out of a JSON value, rewriting the near-miss spellings a model
 /// uses before deserialising. Returns None when nothing in the value is an

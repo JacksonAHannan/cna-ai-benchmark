@@ -948,7 +948,7 @@ impl Transcript {
         let mut joined: Vec<(Side, u32, ThoughtPart)> = Vec::new();
         for (side, thought) in batch {
             let (turn, kind, text) = match thought {
-                Thought::Asked { turn, added } => (turn, ThoughtKind::Asked, added.unwrap_or_default()),
+                Thought::Asked { turn, prompt } => (turn, ThoughtKind::Asked, prompt),
                 Thought::Thinking(text) => (0, ThoughtKind::Thinking, text),
                 Thought::Reply(text) => (0, ThoughtKind::Reply, text),
                 Thought::Retrying(text) => (0, ThoughtKind::Retrying, text),
@@ -2868,7 +2868,7 @@ mod tests {
 
     #[test]
     fn a_transcript_joins_pieces_and_keeps_calls_apart() {
-        let asked = |turn| Thought::Asked { turn, added: None };
+        let asked = |turn| Thought::Asked { turn, prompt: format!("prompt {turn}") };
         let mut transcript = super::Transcript::default();
         let sent = transcript.add([
             (Side::Axis, asked(1)),
@@ -2884,7 +2884,7 @@ mod tests {
         assert_eq!(transcript.seq, 5);
         assert_eq!(transcript.calls.len(), 2);
         let texts: Vec<_> = transcript.calls[0].parts.iter().map(|p| p.text.as_str()).collect();
-        assert_eq!(texts, ["", "Tobruk first", "[]"]);
+        assert_eq!(texts, ["prompt 1", "Tobruk first", "[]"]);
         for turn in 2..40 {
             transcript.add([(Side::Axis, asked(turn))]);
         }

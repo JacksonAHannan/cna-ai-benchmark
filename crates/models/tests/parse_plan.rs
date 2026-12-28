@@ -77,6 +77,24 @@ fn prose_around_the_array_is_still_tolerated() {
 }
 
 #[test]
+fn brackets_in_prose_do_not_hide_the_plan() {
+    let plan = parse_plan(
+        "5th Light [the fast one] will push east, {probably}:\n[{\"type\":\"pass\"},{\"type\":\"endTurn\"}]\nThat is all.",
+    )
+    .expect("plan after bracketed prose");
+    assert_eq!(plan.len(), 2);
+}
+
+#[test]
+fn a_prose_wrapper_drops_the_commentary() {
+    let plan = parse_plan(
+        "{\"commentary\":\"Hold the port.\",\"actions\":[{\"type\":\"pass\"},{\"type\":\"endTurn\"}]}",
+    )
+    .expect("wrapped plan with commentary");
+    assert_eq!(plan.len(), 2);
+}
+
+#[test]
 fn an_empty_plan_is_an_error_not_an_empty_turn() {
     // The harness asks again rather than recording a turn that never happened.
     assert!(parse_plan("[]").is_err());

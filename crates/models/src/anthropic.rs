@@ -1,8 +1,8 @@
 //! Anthropic Messages API agent.
 
-use crate::adapter::{build_user_prompt, Agent, AgentConfig, ModelError, ACTION_SCHEMA_DOC};
+use crate::adapter::{build_user_prompt, shown_prompt, Agent, AgentConfig, ModelError, ACTION_SCHEMA_DOC};
 use crate::usage::Usage;
-use crate::watch::{added_text, is_event_stream, read_events, Thought, Watcher};
+use crate::watch::{is_event_stream, read_events, Thought, Watcher};
 use async_trait::async_trait;
 use cna_engine::{Action, ActionError, Observation};
 use serde_json::json;
@@ -77,10 +77,6 @@ impl Agent for AnthropicAgent {
         feedback: Option<&ActionError>,
         context: Option<&str>,
     ) -> Result<Vec<Action>, ModelError> {
-        self.tell(Thought::Asked {
-            turn: obs.turn,
-            added: added_text(feedback.map(|e| e.to_string()), context),
-        });
         let started = std::time::Instant::now();
         let mut usage = serde_json::Value::Null;
         let plan = self.request_plan(obs, feedback, context, &mut usage).await;
@@ -130,12 +126,17 @@ impl AnthropicAgent {
         usage: &mut serde_json::Value,
     ) -> Result<Vec<Action>, ModelError> {
         let obs_json = serde_json::to_string(obs).map_err(|e| ModelError::Parse(e.to_string()))?;
+        let prompt = build_user_prompt(&obs_json, feedback, context);
+        self.tell(Thought::Asked {
+            turn: obs.turn,
+            prompt: shown_prompt(ACTION_SCHEMA_DOC, &prompt),
+        });
         let mut body = json!({
             "model": self.model,
             "max_tokens": 4096,
             "system": ACTION_SCHEMA_DOC,
             "messages": [
-                {"role": "user", "content": build_user_prompt(&obs_json, feedback, context)},
+                {"role": "user", "content": prompt},
             ]
         });
         // claude-5.x rejects `temperature` entirely; only send it when non-zero.

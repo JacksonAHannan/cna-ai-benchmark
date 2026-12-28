@@ -6,7 +6,7 @@ import type { Campaign, FrameUnit } from '../campaign.ts';
 import { messageOf, sendJson, useLiveGame, useReplay } from '../data.ts';
 import type { GameSource } from '../data.ts';
 import { MapView, SIDE_COLOR, UNIT_GLYPH, reliefOf } from '../relief.ts';
-import { describePlan, readOrders } from '../plan.ts';
+import { describePlan, readOrders, readProse } from '../plan.ts';
 import type { OrderKind } from '../plan.ts';
 import { link } from '../route.ts';
 import { costText, shortCount, timeText, tokenText } from '../usage.ts';
@@ -686,11 +686,16 @@ function UsageDetail({ usage }: { usage: SeatUsage }) {
 function PlanCard({ text, side, turn, campaign, writing }: { text: string; side: Side; turn: number; campaign: Campaign | null; writing: boolean }) {
   const orders = useMemo(() => readOrders(text), [text]);
   const groups = useMemo(() => describePlan(campaign, turn, orders), [campaign, turn, orders]);
+  const prose = useMemo(() => readProse(text), [text]);
   // One order to a line; the text is otherwise what the model wrote.
   const raw = <pre className="call-reply">{text.trim().replace(/\},\s*\{/g, '},\n{')}</pre>;
-  if (!groups.length) return writing ? <p className="muted">Writing the plan.</p> : raw;
+  if (!groups.length) {
+    if (prose) return <div className="plan"><p className="plan-prose">{prose}</p>{writing && <p className="muted">Writing the plan.</p>}</div>;
+    return writing ? <p className="muted">Writing the plan.</p> : raw;
+  }
   return (
     <div className="plan">
+      {prose && <p className="plan-prose">{prose}</p>}
       <h4>Plan</h4>
       <ol className="plain-list">
         {groups.map((group, i) => (
@@ -738,8 +743,8 @@ function CallPart({ part: { kind, text } }: { part: ThoughtPart }) {
   if (!text) return null;
   return (
     <details className="muted">
-      <summary>Sent along with the map</summary>
-      <p className="call-thinking">{text}</p>
+      <summary>Input prompt</summary>
+      <pre className="call-prompt">{text}</pre>
     </details>
   );
 }

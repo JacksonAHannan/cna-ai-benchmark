@@ -72,7 +72,13 @@ fn event(delta: serde_json::Value) -> String {
 }
 
 fn asked() -> Thought {
-    Thought::Asked { turn: 1, added: Some("hold Tobruk".to_string()) }
+    let obs = GameState::new(cna_engine::compass_scenario(), 7).observation(Side::Axis);
+    let obs_json = serde_json::to_string(&obs).unwrap();
+    let user = cna_models::adapter::build_user_prompt(&obs_json, None, Some("hold Tobruk"));
+    Thought::Asked {
+        turn: 1,
+        prompt: cna_models::adapter::shown_prompt(cna_models::ACTION_SCHEMA_DOC, &user),
+    }
 }
 
 #[tokio::test]
@@ -139,6 +145,10 @@ async fn reasoning_is_handed_back_when_the_answer_is_no_plan() {
     let (plan, heard, requests) = ask_with("text/event-stream", vec![first, second], None).await;
     assert!(matches!(plan.unwrap()[..], [Action::EndTurn]));
     assert_eq!(heard.iter().filter(|t| matches!(t, Thought::Asked { .. })).count(), 2);
+    assert!(matches!(
+        heard.iter().filter(|t| matches!(t, Thought::Asked { .. })).last(),
+        Some(Thought::Asked { prompt, .. }) if prompt.contains("Settle on Sollum")
+    ));
     assert_eq!(requests.matches("Settle on Sollum").count(), 1);
     assert!(!requests.contains("response_format"));
 }

@@ -91,6 +91,89 @@ export function readOrders(text: string): PlanOrder[] {
   return orders;
 }
 
+const ACTION_KEYS = new Set(['actions', 'plan', 'orders', 'moves']);
+
+/** End of the balanced JSON block starting at `start`, or null while it is unterminated. */
+function jsonEnd(text: string, start: number): number | null {
+  const closers: string[] = [];
+  let quoted = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (c === '\\') escaped = true;
+      else if (c === '"') quoted = false;
+      continue;
+    }
+    if (c === '"') quoted = true;
+    else if (c === '[') closers.push(']');
+    else if (c === '{') closers.push('}');
+    else if (c === ']' || c === '}') {
+      if (closers.pop() !== c) return null;
+      if (!closers.length) return i;
+    }
+  }
+  return null;
+}
+
+/** Whether an unterminated bracket looks like the start of the JSON plan, not prose. */
+function looksLikeJson(text: string, start: number): boolean {
+  const rest = text.slice(start);
+  return /^\[\s*([{"\]]|$)/.test(rest) || /^\{\s*(["}]|$)/.test(rest);
+}
+
+/** A wrapper object's own prose fields, such as {"commentary": ..., "actions": [...]}. */
+function wrapperProse(value: unknown): string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return '';
+  const obj = value as Json;
+  if (asOrder(obj)) return '';
+  return Object.entries(obj)
+    .filter(([key, v]) => !ACTION_KEYS.has(key) && typeof v === 'string')
+    .map(([, v]) => (v as string).trim())
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+/** Text the model wrote outside the JSON orders, including a wrapper's own prose fields. */
+export function readProse(text: string): string {
+  const chunks: string[] = [];
+  let cursor = 0;
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] !== '[' && text[i] !== '{') {
+      i++;
+      continue;
+    }
+    const end = jsonEnd(text, i);
+    if (end === null) {
+      if (looksLikeJson(text, i)) {
+        chunks.push(text.slice(cursor, i));
+        cursor = text.length;
+        break;
+      }
+      i++;
+      continue;
+    }
+    const slice = text.slice(i, end + 1);
+    if (readOrders(slice).length) {
+      chunks.push(text.slice(cursor, i));
+      try {
+        const commentary = wrapperProse(JSON.parse(slice) as unknown);
+        if (commentary) chunks.push(commentary);
+      } catch {
+        // Not whole JSON, so no wrapper fields to read.
+      }
+      cursor = end + 1;
+      i = end + 1;
+      continue;
+    }
+    i++;
+  }
+  chunks.push(text.slice(cursor));
+  return chunks.join('').replace(/```[a-zA-Z0-9_-]*/g, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 export interface PlanLine {
   kind: OrderKind;
   text: string;
