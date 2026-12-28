@@ -329,7 +329,7 @@ function Theatre({ source, gameId }: { source: GameSource; gameId: number | null
         ref={canvas}
         className="map-fill"
         role="img"
-        aria-label={story ? `Map of the campaign, week ${week}. ${story.title}` : 'Map of the campaign'}
+        aria-label={story ? `Map of ${campaign?.scene.scenario ?? 'the campaign'}, week ${week}. ${story.title}` : 'Map of the campaign'}
         style={{ cursor: dragging ? 'grabbing' : 'grab' }}
         onPointerDown={down}
         onPointerMove={move}
@@ -367,7 +367,9 @@ function Theatre({ source, gameId }: { source: GameSource; gameId: number | null
             <Notice>{source.error}</Notice>
           ) : story ? (
             <>
-              <div className="theatre-week">Week {week} of {horizon}</div>
+              <div className="theatre-week">
+                {campaign?.scene.scenario ? `${campaign.scene.scenario} · ` : ''}Week {week} of {horizon}
+              </div>
               <h1>{story.title}</h1>
               <p>{story.detail}</p>
               {source.cancelled ? <p role="status">This game was cancelled.</p> : isLive && !source.finished && <GameStatus source={source} />}

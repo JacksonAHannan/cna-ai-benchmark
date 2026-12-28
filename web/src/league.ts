@@ -67,6 +67,40 @@ export function memoryPhrase(mode: string): string {
   return memoryMode(mode) === 'off' ? label : `${label} memory`;
 }
 
+/** One scenario and game length: only these games are compared with each other. */
+export interface ReplayGroup {
+  key: string;
+  scenario_id: string;
+  scenario: string;
+  horizon: number;
+  rows: ReplayRow[];
+}
+
+/** Split finished games by scenario and horizon, most recently played group first. */
+export function replayGroups(rows: ReplayRow[]): ReplayGroup[] {
+  const groups = new Map<string, ReplayGroup>();
+  for (const row of rows) {
+    const scenario_id = row.scenario_id || row.scenario || 'unknown';
+    const key = `${scenario_id}:${row.horizon}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        key,
+        scenario_id,
+        scenario: row.scenario || scenario_id,
+        horizon: row.horizon,
+        rows: [],
+      };
+      groups.set(key, group);
+    }
+    group.rows.push(row);
+  }
+  return [...groups.values()].sort((a, b) => {
+    const played = (group: ReplayGroup): number => group.rows[group.rows.length - 1]?.finished_ms ?? 0;
+    return played(b) - played(a) || b.horizon - a.horizon || a.scenario.localeCompare(b.scenario);
+  });
+}
+
 /** Everyone who has finished a game, best first. Rows must be oldest first. */
 export function rankPlayers(rows: ReplayRow[]): Standing[] {
   const players = new Map<string, Standing>();

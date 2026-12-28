@@ -70,19 +70,22 @@ impl Replay {
     }
 }
 
+/// The stable scenario id for a record written before `scenario_id` existed,
+/// when only the display name was stored.
+pub fn old_scenario_id(name: &str) -> Option<&'static str> {
+    match name {
+        "Operation Compass (reduced)" => Some("compass"),
+        "Italian Campaign (full map)" => Some("compass-full"),
+        _ => None,
+    }
+}
+
 fn scenario_for(record: &GameRecord) -> Result<Scenario, ReplayError> {
     let id = if record.scenario_id.is_empty() {
         // Records written before `scenario_id` existed: fall back to the name.
-        match record.scenario.as_str() {
-            "Operation Compass (reduced)" => "compass",
-            "Italian Campaign (full map)" => "compass-full",
-            other => {
-                return Err(ReplayError::UnknownScenario(
-                    other.to_string(),
-                    Scenario::ids(),
-                ))
-            }
-        }
+        old_scenario_id(&record.scenario).ok_or_else(|| {
+            ReplayError::UnknownScenario(record.scenario.clone(), Scenario::ids())
+        })?
     } else {
         record.scenario_id.as_str()
     };

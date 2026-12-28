@@ -14,10 +14,11 @@ use axum::{
     Json, Router,
 };
 use cna_engine::{
-    campaign_scenario, default_scenario, fog::DepotView, Event, GameState, Hex, Map, Side, Unit,
+    campaign_scenario, default_scenario, fog::DepotView, Event, GameState, Hex, Map, Scenario, Side,
+    Unit,
 };
 use cna_models::{
-    build_agent, build_watched_agent, fetch_model_listing, run_session_id,
+    build_agent, build_watched_agent, fetch_model_listing, old_scenario_id, run_session_id,
     run_streaming_with_control, Agent, AgentConfig, Decision, GameUsage, MemoryAgent, MemoryClient,
     MemorySession, Meter, Participant, Provider, RecallMode, Thought, TurnGate, Watcher,
 };
@@ -29,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::sync::{broadcast, mpsc, watch, Notify};
 use tower_http::services::{ServeDir, ServeFile};
 use tournament::{Entrant, GameStatus, Tournament};
@@ -39,8 +40,6 @@ const EVENT_PACE_MS: u64 = 20;
 /// model (or the mock) cannot finish the campaign before a viewer sees it turn.
 const PLAY_STAGE_MS: u64 = 100;
 const PLAY_TURN_MS: u64 = 400;
-/// The campaign as shipped: all 111 weeks, not the 20-week demo horizon.
-const FULL_CAMPAIGN_TURNS: u32 = 111;
 
 // ---- WS protocol ----
 
@@ -892,6 +891,9 @@ struct GameEntry {
     id: u64,
     allied: String,
     axis: String,
+    scenario_id: String,
+    scenario: String,
+    horizon: u32,
     tx: broadcast::Sender<WsMessage>,
     snapshot: WsMessage,
     latest: Mutex<Option<WsMessage>>,
@@ -1159,12 +1161,72 @@ fn game_error(status: StatusCode, message: impl Into<String>) -> (StatusCode, Js
     (status, Json(json!({ "error": message.into() })))
 }
 
+/// The scenarios the engine offers, for setup pickers and for labelling games.
+fn scenario_summaries() -> &'static Vec<Value> {
+    static SUMMARIES: OnceLock<Vec<Value>> = OnceLock::new();
+    SUMMARIES.get_or_init(|| {
+        Scenario::ids()
+            .iter()
+            .filter_map(|id| Scenario::by_id(id))
+            .map(|scenario| {
+                json!({
+                    "id": scenario.id,
+                    "name": scenario.name,
+                    "turns": scenario.turn_horizon,
+                    "start_year": scenario.start_year,
+                    "start_month": scenario.start_month,
+                })
+            })
+            .collect()
+    })
+}
+
+fn scenario_summary(id: &str) -> Option<&'static Value> {
+    scenario_summaries()
+        .iter()
+        .find(|scenario| scenario["id"].as_str() == Some(id))
+}
+
+fn resolve_scenario(id: Option<&str>) -> Result<Scenario, String> {
+    let id = id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .unwrap_or("campaign");
+    Scenario::by_id(id).ok_or_else(|| {
+        format!(
+            "unknown scenario: {id}; known: {}",
+            Scenario::ids().join(", ")
+        )
+    })
+}
+
+/// A record's stable scenario id, including records written before the id was stored.
+fn record_scenario_id(record: &Value) -> String {
+    if let Some(id) = record["scenario_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        return id.to_string();
+    }
+    record["scenario"]
+        .as_str()
+        .and_then(old_scenario_id)
+        .unwrap_or("")
+        .to_string()
+}
+
+async fn list_scenarios() -> Json<Value> {
+    Json(json!({ "scenarios": scenario_summaries() }))
+}
+
 #[derive(Debug, Deserialize, Default)]
 struct StartGameRequest {
     allied: Option<String>,
     axis: Option<String>,
     turns: Option<u32>,
     seed: Option<u64>,
+    scenario: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1278,8 +1340,15 @@ async fn start_game(
             "pick two different players for the two sides",
         ));
     }
-    let launched = launch_game(&app, &allied_def, &axis_def, request.seed, request.turns)
-        .map_err(|error| game_error(StatusCode::BAD_REQUEST, error))?;
+    let launched = launch_game(
+        &app,
+        &allied_def,
+        &axis_def,
+        request.seed,
+        request.turns,
+        request.scenario.as_deref(),
+    )
+    .map_err(|error| game_error(StatusCode::BAD_REQUEST, error))?;
     Ok(Json(launched.body))
 }
 
@@ -1298,16 +1367,22 @@ fn launch_game(
     axis_def: &PlayerDef,
     seed: Option<u64>,
     turns: Option<u32>,
+    scenario_id: Option<&str>,
 ) -> Result<LaunchedGame, String> {
+    let mut scenario = resolve_scenario(scenario_id)?;
+    if let Some(turns) = turns {
+        scenario.turn_horizon = turns;
+    }
     let id = app.next_id.fetch_add(1, Ordering::SeqCst);
     let seed = seed.unwrap_or_else(|| id.wrapping_add(1000));
-    let mut scenario = campaign_scenario();
-    scenario.turn_horizon = turns.unwrap_or(FULL_CAMPAIGN_TURNS);
     let state = GameState::new(scenario, seed);
     let started_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
+    let scenario_id = state.scenario_id.clone();
+    let scenario_name = state.scenario_name.clone();
+    let horizon = state.turn_horizon;
     let session = run_session_id(&state.scenario_name, seed, started_ms);
     let memory_url = memory_url();
     let mut recorders: Vec<Arc<MemorySession>> = Vec::new();
@@ -1330,6 +1405,9 @@ fn launch_game(
         id,
         allied: allied_name.clone(),
         axis: axis_name.clone(),
+        scenario_id: scenario_id.clone(),
+        scenario: scenario_name.clone(),
+        horizon,
         tx: tx.clone(),
         snapshot: snap,
         latest: Mutex::new(None),
@@ -1364,8 +1442,6 @@ fn launch_game(
     let ev_decisions = ev_tx.clone();
     let ev_done = ev_tx.clone();
     let used_memory = !recorders.is_empty();
-    let scenario_name = state.scenario_name.clone();
-    let horizon = state.turn_horizon;
     let session_id = session.clone();
     let task_control = control.clone();
     let task = tokio::spawn(async move {
@@ -1440,6 +1516,7 @@ fn launch_game(
         task,
         body: json!({
             "id": id,
+            "scenario_id": scenario_id,
             "scenario": scenario_name,
             "horizon": horizon,
             "session": session,
@@ -1468,6 +1545,7 @@ struct CreateTournamentRequest {
     players: Vec<String>,
     both_sides: bool,
     keep_memory: bool,
+    scenario: Option<String>,
 }
 
 /// One tournament for the UI: its games, plus the week each live one has reached.
@@ -1485,6 +1563,13 @@ fn tournament_json(app: &AppState, tournament: &Tournament) -> Value {
     out["running"] = json!(runner.is_some());
     out["stopping"] = json!(runner.is_some_and(|r| r != Runner::Playing));
     out["finished"] = json!(tournament.finished());
+    if let Some(scenario) = scenario_summary(&tournament.scenario_id) {
+        out["scenario"] = scenario["name"].clone();
+        out["horizon"] = scenario["turns"].clone();
+    } else if let Some(scenario) = Scenario::by_id(&tournament.scenario_id) {
+        out["scenario"] = json!(scenario.name);
+        out["horizon"] = json!(scenario.turn_horizon);
+    }
     out
 }
 
@@ -1527,6 +1612,8 @@ async fn create_tournament(
     if players.len() < 2 {
         return Err(bad("pick at least 2 players".to_string()));
     }
+    let scenario = resolve_scenario(request.scenario.as_deref()).map_err(bad)?;
+    let scenario_id = scenario.id;
     let created_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -1539,6 +1626,7 @@ async fn create_tournament(
             id,
             name: format!("Round robin {id}"),
             created_ms,
+            scenario_id,
             both_sides: request.both_sides,
             keep_memory: request.keep_memory,
             games: tournament::schedule(players.len(), request.both_sides),
@@ -1737,7 +1825,14 @@ fn launch_pairing(
         Ok(def)
     };
     let pairing = &tournament.games[index];
-    launch_game(app, &seat(pairing.allied)?, &seat(pairing.axis)?, None, None)
+    launch_game(
+        app,
+        &seat(pairing.allied)?,
+        &seat(pairing.axis)?,
+        None,
+        None,
+        Some(&tournament.scenario_id),
+    )
 }
 
 async fn create_player(
@@ -2114,6 +2209,9 @@ async fn list_games(State(app): State<AppState>) -> Json<Value> {
                 "id": g.id,
                 "allied": g.allied,
                 "axis": g.axis,
+                "scenario_id": g.scenario_id,
+                "scenario": g.scenario,
+                "horizon": g.horizon,
                 "turn": status.turn,
                 "stage": status.stage,
                 "waiting": status.waiting,
@@ -2353,6 +2451,12 @@ fn record_facts(record: &Value) -> Value {
     json!({
         "allied": seat("allied", "Allied"),
         "axis": seat("axis", "Axis"),
+        "scenario_id": record_scenario_id(record),
+        "scenario": record["scenario"].as_str().map(str::to_string).unwrap_or_else(|| {
+            Scenario::by_id(&record_scenario_id(record))
+                .map(|scenario| scenario.name)
+                .unwrap_or_default()
+        }),
         "winner": record["winner"],
         "cancelled": record["cancelled"].as_bool().unwrap_or(false),
         "reason": outcome["reason"],
@@ -2410,10 +2514,7 @@ fn replay_snapshot(record: &Value) -> WsMessage {
     // over the 12-turn demo map draws the wrong theatre, the wrong objectives and
     // the wrong names, and a scoreboard built on it would be arithmetic about a
     // game that was never played.
-    let scenario = record["scenario_id"]
-        .as_str()
-        .and_then(cna_engine::Scenario::by_id)
-        .unwrap_or_else(default_scenario);
+    let scenario = Scenario::by_id(&record_scenario_id(record)).unwrap_or_else(default_scenario);
     WsMessage::Snapshot {
         scenario: scenario.name.clone(),
         // The record's own horizon, when it has one: a scenario's default can be
@@ -2446,8 +2547,7 @@ struct BoardQuery {
 /// a new game would start. Pages that draw the map without a live stream use it.
 async fn board(Query(query): Query<BoardQuery>) -> Response {
     let Some(file) = query.file else {
-        let mut scenario = campaign_scenario();
-        scenario.turn_horizon = FULL_CAMPAIGN_TURNS;
+        let scenario = campaign_scenario();
         let state = GameState::new(scenario, 0);
         return Json(json!(snapshot(&state, "", ""))).into_response();
     };
@@ -2588,6 +2688,7 @@ async fn main() {
         )
         .route("/api/provider/models", post(provider_models))
         .route("/api/games", get(list_games).post(start_game))
+        .route("/api/scenarios", get(list_scenarios))
         .route("/api/games/:id/play", post(play_game))
         .route("/api/games/:id/pause", post(pause_game))
         .route("/api/games/:id/step", post(step_game))
@@ -2614,7 +2715,8 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        next_game_id_in, normalize_player, replay_path, GameControl, PlayerDef, Side, StepSize,
+        next_game_id_in, normalize_player, record_facts, replay_path, resolve_scenario, GameControl,
+        PlayerDef, Side, StepSize,
     };
     use cna_models::{Thought, TurnGate};
     use std::sync::Arc;
@@ -2790,6 +2892,55 @@ mod tests {
         transcript.add([(Side::Allied, Thought::Reply("hold".into()))]);
         assert_eq!(transcript.calls[0].parts.last().unwrap().text, "hold");
         assert_eq!(transcript.calls.last().unwrap().turn, 39);
+    }
+
+    #[test]
+    fn scenarios_resolve_by_id_and_default_to_the_full_campaign() {
+        assert_eq!(resolve_scenario(None).unwrap().id, "campaign");
+        assert_eq!(resolve_scenario(Some("graziani")).unwrap().turn_horizon, 6);
+        assert!(resolve_scenario(Some("no-such-scenario")).is_err());
+    }
+
+    #[test]
+    fn a_replay_row_carries_its_scenario_and_length() {
+        let facts = record_facts(&serde_json::json!({
+            "scenario_id": "crusader",
+            "scenario": "Operation Crusader (§62)",
+            "horizon": 8,
+            "turns": 8,
+        }));
+        assert_eq!(facts["scenario_id"], "crusader");
+        assert_eq!(facts["scenario"], "Operation Crusader (§62)");
+        assert_eq!(facts["horizon"], 8);
+    }
+
+    #[test]
+    fn a_legacy_replay_row_gets_its_scenario_id_from_the_display_name() {
+        let facts = record_facts(&serde_json::json!({
+            "scenario": "Italian Campaign (full map)",
+            "horizon": 20,
+            "turns": 20,
+        }));
+        assert_eq!(facts["scenario_id"], "compass-full");
+        assert_eq!(facts["scenario"], "Italian Campaign (full map)");
+    }
+
+    #[test]
+    fn a_legacy_record_replays_on_the_scenario_its_display_name_names() {
+        let snap = super::replay_snapshot(&serde_json::json!({
+            "scenario": "Italian Campaign (full map)",
+            "horizon": 20,
+            "turns": 20,
+        }));
+        match snap {
+            super::WsMessage::Snapshot {
+                scenario, horizon, ..
+            } => {
+                assert_eq!(scenario, "Italian Campaign (full map)");
+                assert_eq!(horizon, 20);
+            }
+            _ => panic!("expected a snapshot"),
+        }
     }
 
     #[test]

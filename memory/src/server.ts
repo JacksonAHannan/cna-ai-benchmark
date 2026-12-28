@@ -305,7 +305,12 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   // The league: one store at the root, one node per finished game.
   if (url.pathname === '/v1/league' && request.method === 'GET') {
-    return send(response, 200, { rows: league().leaderboard() });
+    const scenario = url.searchParams.get('scenario') ?? undefined;
+    const rawHorizon = url.searchParams.get('horizon');
+    const parsed = rawHorizon === null ? undefined : Number(rawHorizon);
+    const horizon = parsed !== undefined && Number.isFinite(parsed) ? parsed : undefined;
+    const rows = league().leaderboard(scenario, horizon);
+    return send(response, 200, { groups: league().groups(), rows });
   }
   if (url.pathname === '/v1/league/result' && request.method === 'POST') {
     const body = await jsonBody(request);
@@ -317,8 +322,10 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const game: GameResult = {
       id,
       scenario: stringOr(body.scenario) ?? 'unknown',
+      scenarioId: stringOr(body.scenario_id) ?? undefined,
       seed: numberOr(body.seed) ?? 0,
       turns: numberOr(body.turns) ?? 0,
+      horizon: numberOr(body.horizon) ?? undefined,
       winner,
       playedAt: stringOr(body.playedAt) ?? new Date().toISOString(),
       players: players.map((p) => {

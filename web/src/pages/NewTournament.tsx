@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { listPlayers, messageOf, sendJson, usePolled } from '../data.ts';
+import { listPlayers, listScenarios, messageOf, scenarioChoiceLabel, sendJson, usePolled } from '../data.ts';
 import type { TournamentInfo } from '../data.ts';
+import Picker from '../Picker';
 import { MEMORY, memoryMode } from '../league.ts';
 import { go, link } from '../route.ts';
 import { Notice, SiteHeader } from '../Shell';
@@ -33,11 +34,17 @@ function Choice({ legend, name, value, options, onChange }: {
 
 export default function NewTournament() {
   const { value: roster, error } = usePolled(listPlayers);
+  const scenarios = usePolled(listScenarios);
   const [dropped, setDropped] = useState<string[]>([]);
+  const [scenario, setScenario] = useState('');
   const [bothSides, setBothSides] = useState(true);
   const [keepMemory, setKeepMemory] = useState(true);
   const [starting, setStarting] = useState(false);
   const [failure, setFailure] = useState('');
+
+  const scenarioList = scenarios.value ?? [];
+  const chosenScenario = scenario || scenarioList.find((s) => s.id === 'campaign')?.id || scenarioList[0]?.id || '';
+  const scenarioChoices = scenarioList.map((s) => ({ value: s.id, label: scenarioChoiceLabel(s) }));
 
   const everyone = roster ?? [];
   const picked = everyone.filter((p) => !dropped.includes(p.id));
@@ -51,6 +58,7 @@ export default function NewTournament() {
     try {
       const t = await sendJson<TournamentInfo>('POST', '/api/tournaments', {
         players: picked.map((p) => p.id),
+        scenario: chosenScenario,
         both_sides: bothSides,
         keep_memory: keepMemory,
       });
@@ -68,6 +76,8 @@ export default function NewTournament() {
         <section className="new-cup-form">
           <h1>New tournament</h1>
           {error && <Notice>{error}</Notice>}
+          {scenarios.error && <Notice>{scenarios.error}</Notice>}
+          <Picker className="field" label="Scenario" value={chosenScenario} choices={scenarioChoices} onChange={setScenario} />
           <div>
             <div className="picker-head">
               <h2>Players</h2>
@@ -120,7 +130,7 @@ export default function NewTournament() {
             {failure && <Notice>{failure}</Notice>}
             {n > 1 ? (
               <div>
-                <button className="go" disabled={starting} onClick={() => void start()}>
+                <button className="go" disabled={starting || !chosenScenario} onClick={() => void start()}>
                   {starting ? 'Starting' : 'Start tournament'}
                 </button>
               </div>

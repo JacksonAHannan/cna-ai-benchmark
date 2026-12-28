@@ -32,8 +32,10 @@ interface Seat {
 
 interface Record {
   scenario?: string;
+  scenario_id?: string;
   seed?: number;
   turns?: number;
+  horizon?: number;
   winner?: string | null;
   session?: string;
   memory?: (Seat & { reflection?: { procedures?: number; doctrines?: number; facts?: number } })[];
@@ -73,8 +75,10 @@ for (const name of readdirSync(dir).filter((entry) => entry.endsWith('.json')).s
     body: JSON.stringify({
       id,
       scenario: record.scenario ?? 'game',
+      scenario_id: record.scenario_id,
       seed: record.seed ?? 0,
       turns: record.turns ?? 0,
+      horizon: record.horizon,
       winner: record.winner ?? null,
       players,
     }),

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
-import { getJson, usePolled } from '../data.ts';
+import { getJson, scenarioWeeks, usePolled } from '../data.ts';
 import type { ReplayRow } from '../data.ts';
 import { IslesView } from '../isles.ts';
-import { MEMORY, START_RATING, memoryPhrase, rankPlayers } from '../league.ts';
+import { MEMORY, START_RATING, memoryPhrase, rankPlayers, replayGroups } from '../league.ts';
 import type { Standing } from '../league.ts';
+import Picker from '../Picker';
 import { link } from '../route.ts';
 import { Notice, SiteHeader } from '../Shell';
 import { money, shortCount, timeText } from '../usage.ts';
@@ -168,9 +169,13 @@ function UsageTable({ players }: { players: Standing[] }) {
 
 export default function Leaderboard() {
   const { value, error } = usePolled(() => getJson<ReplayRow[]>('/api/replays'), 15000);
-  const players = useMemo(() => rankPlayers(value ?? []), [value]);
+  const groups = useMemo(() => replayGroups(value ?? []), [value]);
+  const [chosenGroup, setChosenGroup] = useState<string | null>(null);
+  const group = groups.find((g) => g.key === chosenGroup) ?? groups[0];
+  const players = useMemo(() => rankPlayers(group?.rows ?? []), [group]);
   const [chosen, setChosen] = useState<string | null>(null);
   const current = players.find((p) => p.name === chosen) ?? players[0];
+  const groupChoices = groups.map((g) => ({ value: g.key, label: `${g.scenario}, ${scenarioWeeks(g.horizon)} (${g.rows.length} ${g.rows.length === 1 ? 'game' : 'games'})` }));
 
   if (!current) {
     return (
@@ -213,6 +218,12 @@ export default function Leaderboard() {
       <div className="columns league-columns">
         <section className="league-table">
           {error && <Notice>{error}</Notice>}
+          {group && (
+            <div className="league-group">
+              <Picker className="field" label="Scenario and length" value={group.key} choices={groupChoices} onChange={setChosenGroup} />
+              <p className="muted">Ratings count only games of the same scenario and length.</p>
+            </div>
+          )}
           <div className="table-scroll">
             <table>
               <thead>

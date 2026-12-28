@@ -23,7 +23,7 @@ pub use memory::{
 };
 pub use usage::{fetch_model_listing, GameUsage, Meter, Price, SeatUsage, Usage};
 pub use watch::{Thought, Watcher};
-pub use replay::{replay, Frame, Replay, ReplayError};
+pub use replay::{old_scenario_id, replay, Frame, Replay, ReplayError};
 pub use record::{
     obs_hash, stable_hash, Decision, GameRecord, Participant, RejectedAction, RECORD_VERSION,
 };
