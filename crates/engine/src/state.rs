@@ -543,6 +543,7 @@ impl GameState {
 
     fn weekly_attrition(&mut self) {
         let side = self.active;
+        let (year, month) = self.current_month();
 
         // Collect ids first to satisfy the borrow checker, in id order so the
         // event log (and with it every observation's recent history) is
@@ -586,20 +587,21 @@ impl GameState {
             }
 
             // CNA signature: fuel evaporates each Game-Turn (research-corrected
-            // 6% baseline / 9% Commonwealth).
+            // 6% baseline / 9% Commonwealth through August 1941), rounded down (§49.3).
             if unit.fuel > 0 {
-                let rate: u8 = unit.nationality.fuel_evaporation_percent();
-                let amount = ((unit.fuel as u32 * rate as u32 + 99) / 100) as u8;
-                let amount = amount.max(1);
-                unit.fuel = unit.fuel.saturating_sub(amount);
-                let subject = format!("{} (fuel {})", unit.name, unit.fuel);
-                self.log.push(Event::Evaporation {
-                    turn: self.turn,
-                    side,
-                    subject,
-                    amount: amount as u32,
-                    rate_percent: rate,
-                });
+                let rate: u8 = unit.nationality.fuel_evaporation_percent(year, month);
+                let amount = (unit.fuel as u32 * rate as u32 / 100) as u8;
+                if amount > 0 {
+                    unit.fuel = unit.fuel.saturating_sub(amount);
+                    let subject = format!("{} (fuel {})", unit.name, unit.fuel);
+                    self.log.push(Event::Evaporation {
+                        turn: self.turn,
+                        side,
+                        subject,
+                        amount: amount as u32,
+                        rate_percent: rate,
+                    });
+                }
             }
 
             // Pasta rule: Italian units draw extra water.
@@ -925,5 +927,54 @@ impl GameState {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::compass_scenario;
+    use crate::side::Nationality;
+
+    fn british_unit_with_fuel_capacity(state: &mut GameState, capacity: u8) -> UnitId {
+        let (id, _) = state
+            .units
+            .iter_mut()
+            .find(|(_, u)| u.side == Side::Allied)
+            .map(|(id, u)| {
+                u.nationality = Nationality::British;
+                u.supply = SupplyStatus::InSupply;
+                u.fuel_capacity = capacity;
+                u.fuel = capacity;
+                (*id, ())
+            })
+            .expect("compass deploys Allied units");
+        state.active = Side::Allied;
+        id
+    }
+
+    #[test]
+    fn commonwealth_fuel_evaporation_drops_to_six_percent_after_august_1941() {
+        let mut state = GameState::new(compass_scenario(), 3);
+        let id = british_unit_with_fuel_capacity(&mut state, 100);
+
+        // Four turns per month from September 1940: turn 48 is August 1941.
+        state.turn = 48;
+        state.weekly_attrition();
+        assert_eq!(state.units[&id].fuel, 91, "August 1941 should still lose 9%");
+
+        // Turn 49 is September 1941, the first 6% turn.
+        state.turn = 49;
+        state.weekly_attrition();
+        assert_eq!(state.units[&id].fuel, 94, "September 1941 should lose 6%");
+    }
+
+    #[test]
+    fn fuel_evaporation_rounds_down_and_does_not_round_up_to_one() {
+        let mut state = GameState::new(compass_scenario(), 3);
+        let id = british_unit_with_fuel_capacity(&mut state, 10);
+        state.turn = 49; // 6% rate
+        state.weekly_attrition();
+        assert_eq!(state.units[&id].fuel, 10, "6% of 10 rounds down to zero");
     }
 }

@@ -44,8 +44,7 @@ must be brought in line with this file.
 
 ## Rules concepts
 
-- **Evaporation**: per-turn percentage loss of fuel — **3%** baseline, **7% for British** units/depots
-  (faithful to CNA's jerry-can-vs-drum detail).
+- **Evaporation**: per-turn percentage loss of fuel — **6%** baseline, **9% for British and Commonwealth units** through August 1941, rounded down (original §49.3; see `docs/cna-rules.md`).
 - **Pasta Rule**: Italian units require extra water (an increased supply demand) before they may move or
   fight at full strength.
 - **Supply Line**: a traced path from a unit to a friendly Depot over `Road`/`Coast` hexes; determines
