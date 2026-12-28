@@ -17,9 +17,9 @@ use cna_engine::{
     campaign_scenario, default_scenario, fog::DepotView, Event, GameState, Hex, Map, Side, Unit,
 };
 use cna_models::{
-    build_agent, build_watched_agent, run_session_id, run_streaming_with_control, Agent, AgentConfig,
-    Decision, GameUsage, MemoryAgent, MemoryClient, MemorySession, Participant, Price, Provider,
-    RecallMode, Thought, TurnGate, Watcher,
+    build_agent, build_watched_agent, fetch_model_listing, run_session_id,
+    run_streaming_with_control, Agent, AgentConfig, Decision, GameUsage, MemoryAgent, MemoryClient,
+    MemorySession, Meter, Participant, Provider, RecallMode, Thought, TurnGate, Watcher,
 };
 use cna_models::memory::post_league;
 use parking_lot::Mutex;
@@ -29,7 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, watch, Notify};
 use tower_http::services::{ServeDir, ServeFile};
 use tournament::{Entrant, GameStatus, Tournament};
@@ -901,44 +901,6 @@ struct GameEntry {
     meter: Arc<Meter>,
 }
 
-/// Counts what the models use, at the prices known when the game started.
-#[derive(Default)]
-struct Meter {
-    usage: Mutex<GameUsage>,
-    allied_price: OnceLock<Price>,
-    axis_price: OnceLock<Price>,
-}
-
-impl Meter {
-    fn price(&self, side: Side) -> &OnceLock<Price> {
-        match side {
-            Side::Allied => &self.allied_price,
-            Side::Axis => &self.axis_price,
-        }
-    }
-
-    fn add(&self, side: Side, usage: Option<cna_models::Usage>, ms: u64) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        self.usage.lock().seat(side).add(usage, ms, self.price(side).get(), now);
-    }
-
-    /// Ask a seat's gateway what its model costs. Most do not say, and the game
-    /// goes on without it.
-    async fn learn_price(&self, side: Side, config: &AgentConfig) {
-        if !matches!(config.provider, Provider::OpenAi | Provider::OpenAiCompatible) {
-            return;
-        }
-        let key = config.api_key.clone().or_else(|| env_api_key("OPENAI_API_KEY"));
-        let listing =
-            fetch_model_listing(config.base_url.as_deref(), &config.headers, key.as_deref(), PRICE_TIMEOUT_SECS).await;
-        if let Some(price) = listing.ok().and_then(|l| Price::from_listing(&l, &config.model)) {
-            let _ = self.price(side).set(price);
-        }
-    }
-}
-
 /// What the models were asked and answered lately, for the live page.
 #[derive(Default)]
 struct Transcript {
@@ -974,8 +936,6 @@ enum ThoughtKind {
 
 /// Calls kept for each side, for a spectator who joins later.
 const TRANSCRIPT_CALLS: usize = 8;
-/// How long a game waits to learn its prices before it starts without them.
-const PRICE_TIMEOUT_SECS: u64 = 5;
 /// Tokens arrive far faster than a page needs to redraw.
 const THOUGHT_PACE_MS: u64 = 150;
 
@@ -1040,7 +1000,7 @@ async fn relay_thoughts(entry: Arc<GameEntry>, mut rx: mpsc::UnboundedReceiver<(
             }
         }
         if counted {
-            let usage = entry.meter.usage.lock().clone();
+            let usage = entry.meter.usage();
             let _ = entry.tx.send(WsMessage::Usage(usage));
         }
         tokio::time::sleep(std::time::Duration::from_millis(THOUGHT_PACE_MS)).await;
@@ -1450,7 +1410,9 @@ fn launch_game(
         // Persist the finished game, so a live game is watchable again later.
         let mut record = result.into_record(allied_seat, axis_seat);
         record.session = Some(session_id);
-        record.usage = Some(meter.usage.lock().clone());
+        if meter.counted() {
+            record.usage = Some(meter.usage());
+        }
         if let Ok(json) = serde_json::to_string_pretty(&record) {
             let dir = games_dir();
             std::fs::create_dir_all(&dir).ok();
@@ -2017,43 +1979,6 @@ async fn fetch_openai_models(
     Ok(models)
 }
 
-/// A gateway's `/models` answer, as it came.
-async fn fetch_model_listing(
-    base_url: Option<&str>,
-    headers: &HashMap<String, String>,
-    api_key: Option<&str>,
-    timeout_secs: u64,
-) -> Result<Value, String> {
-    let base_url = base_url
-        .unwrap_or("https://api.openai.com/v1")
-        .trim_end_matches('/');
-    let url = format!("{base_url}/models");
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(timeout_secs))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let mut request = client.get(&url);
-    if let Some(key) = api_key.filter(|key| !key.trim().is_empty()) {
-        request = request.bearer_auth(key);
-    }
-    for (name, value) in headers {
-        request = request.header(name.as_str(), value.as_str());
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|e| format!("could not reach {url}: {e}"))?;
-    let status = response.status();
-    let text = response
-        .text()
-        .await
-        .map_err(|e| format!("could not read {url}: {e}"))?;
-    if !status.is_success() {
-        return Err(format!("provider returned {status}: {}", snippet(&text)));
-    }
-    serde_json::from_str(&text).map_err(|e| format!("provider returned invalid JSON: {e}"))
-}
-
 async fn fetch_anthropic_models(
     profile: &ProviderProfile,
     api_key: Option<&str>,
@@ -2312,7 +2237,7 @@ async fn serve_game(mut socket: WebSocket, entry: Arc<GameEntry>) {
             return;
         }
     }
-    let usage = entry.meter.usage.lock().clone();
+    let usage = entry.meter.usage();
     if socket.send(to_text(&WsMessage::Usage(usage))).await.is_err() {
         return;
     }

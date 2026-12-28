@@ -21,7 +21,7 @@ pub use memory::{
     outcome_text, render_event, run_session_id, session_id, MemoryAgent, MemoryClient, MemoryEvent,
     MemoryPointer, MemorySession, RecallMode, RecallQuery, RecallResponse, RECALL_LIMIT,
 };
-pub use usage::{GameUsage, Price, SeatUsage, Usage};
+pub use usage::{fetch_model_listing, GameUsage, Meter, Price, SeatUsage, Usage};
 pub use watch::{Thought, Watcher};
 pub use replay::{replay, Frame, Replay, ReplayError};
 pub use record::{

@@ -1,7 +1,11 @@
 //! What a player's model calls used: tokens, time and money.
 
+use crate::adapter::{AgentConfig, Provider};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 /// The tokens of one model call, as the provider counted them.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -129,6 +133,125 @@ impl GameUsage {
     }
 }
 
+/// How long a game waits to learn its prices before it starts without them.
+const PRICE_TIMEOUT_SECS: u64 = 5;
+
+/// Counts what the models use, at the prices known when the game started.
+///
+/// Both the live server and the headless benchmark meter model calls through
+/// a watcher, so a bench record carries the same tokens, cost and model time as
+/// a game played from the web app.
+#[derive(Default)]
+pub struct Meter {
+    usage: Mutex<GameUsage>,
+    allied_price: OnceLock<Price>,
+    axis_price: OnceLock<Price>,
+}
+
+impl Meter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn price(&self, side: cna_engine::Side) -> &OnceLock<Price> {
+        match side {
+            cna_engine::Side::Allied => &self.allied_price,
+            cna_engine::Side::Axis => &self.axis_price,
+        }
+    }
+
+    pub fn add(&self, side: cna_engine::Side, usage: Option<Usage>, ms: u64) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.usage.lock().seat(side).add(usage, ms, self.price(side).get(), now);
+    }
+
+    /// What has been counted so far.
+    pub fn usage(&self) -> GameUsage {
+        self.usage.lock().clone()
+    }
+
+    /// Whether any model call was seen at all. A game nobody metered leaves
+    /// `usage` out of the record instead of writing zeros for it.
+    pub fn counted(&self) -> bool {
+        let usage = self.usage.lock();
+        usage.allied.agent_turns + usage.axis.agent_turns > 0
+    }
+
+    /// Ask a seat's gateway what its model costs. Most do not say, and the game
+    /// goes on without it.
+    pub async fn learn_price(&self, side: cna_engine::Side, config: &AgentConfig) {
+        if !matches!(config.provider, Provider::OpenAi | Provider::OpenAiCompatible) {
+            return;
+        }
+        let key = config.api_key.clone().or_else(|| env_api_key("OPENAI_API_KEY"));
+        let listing = fetch_model_listing(
+            config.base_url.as_deref(),
+            &config.headers,
+            key.as_deref(),
+            PRICE_TIMEOUT_SECS,
+        )
+        .await;
+        if let Some(price) = listing.ok().and_then(|l| Price::from_listing(&l, &config.model)) {
+            let _ = self.price(side).set(price);
+        }
+    }
+}
+
+fn env_api_key(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// A gateway's `/models` answer, as it came.
+pub async fn fetch_model_listing(
+    base_url: Option<&str>,
+    headers: &HashMap<String, String>,
+    api_key: Option<&str>,
+    timeout_secs: u64,
+) -> Result<Value, String> {
+    let base_url = base_url
+        .unwrap_or("https://api.openai.com/v1")
+        .trim_end_matches('/');
+    let url = format!("{base_url}/models");
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut request = client.get(&url);
+    if let Some(key) = api_key.filter(|key| !key.trim().is_empty()) {
+        request = request.bearer_auth(key);
+    }
+    for (name, value) in headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|e| format!("could not reach {url}: {e}"))?;
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .map_err(|e| format!("could not read {url}: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("provider returned {status}: {}", snippet(&text)));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("provider returned invalid JSON: {e}"))
+}
+
+fn snippet(text: &str) -> String {
+    let cut: String = text.chars().take(300).collect();
+    if text.chars().count() > 300 {
+        format!("{cut}…")
+    } else {
+        cut
+    }
+}
+
 /// A model's list price, in USD per million tokens.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Price {
@@ -223,6 +346,19 @@ mod tests {
 
     fn used() -> Usage {
         Usage { input: 1_000_000, cached: 500_000, output: 250_000, reasoning: 200_000, cost: None }
+    }
+
+    #[test]
+    fn a_meter_counts_calls_and_knows_when_nobody_called() {
+        let meter = Meter::new();
+        assert!(!meter.counted());
+        meter.add(cna_engine::Side::Allied, Some(used()), 40);
+        assert!(meter.counted());
+        let usage = meter.usage();
+        assert_eq!(usage.allied.agent_turns, 1);
+        assert_eq!(usage.allied.input_tokens, 1_000_000);
+        assert_eq!(usage.allied.model_ms, 40);
+        assert_eq!(usage.axis.agent_turns, 0);
     }
 
     #[test]
