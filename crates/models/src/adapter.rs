@@ -1,9 +1,11 @@
 //! The [`Agent`] trait and provider registry.
 
+use crate::clock::TurnClock;
 use crate::watch::Watcher;
 use async_trait::async_trait;
 use cna_engine::{Action, ActionError, Observation};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Provider {
@@ -66,6 +68,8 @@ pub enum ModelError {
     Api(String),
     #[error("could not parse action JSON: {0}")]
     Parse(String),
+    #[error("time limit reached: {0}")]
+    Timeout(String),
 }
 
 impl ModelError {
@@ -99,6 +103,19 @@ pub trait Agent: Send + Sync {
         _context: Option<&str>,
     ) -> Result<Vec<Action>, ModelError> {
         self.act(obs, feedback).await
+    }
+
+    /// Produce the next plan inside a turn's thinking budget. Model agents tell
+    /// the model how much time is left and enforce the limit; a simple agent
+    /// ignores the clock and keeps the old behaviour.
+    async fn act_with_clock(
+        &self,
+        obs: &Observation,
+        feedback: Option<&ActionError>,
+        context: Option<&str>,
+        _clock: TurnClock,
+    ) -> Result<Vec<Action>, ModelError> {
+        self.act_with_context(obs, feedback, context).await
     }
 
     /// Free-form text generation — used for post-game strategy narratives.
@@ -184,6 +201,16 @@ pub fn build_user_prompt(
     feedback: Option<&ActionError>,
     context: Option<&str>,
 ) -> String {
+    build_user_prompt_with_time(obs_json, feedback, context, None)
+}
+
+/// The user prompt with the turn's remaining thinking time, when there is one.
+pub fn build_user_prompt_with_time(
+    obs_json: &str,
+    feedback: Option<&ActionError>,
+    context: Option<&str>,
+    time_left: Option<Duration>,
+) -> String {
     let mut s = format!("Observation:\n{obs_json}");
     if let Some(context) = context.map(str::trim).filter(|c| !c.is_empty()) {
         s.push_str("\n\n## What you remember from your own past games\n");
@@ -194,7 +221,44 @@ pub fn build_user_prompt(
             "\n\nYour previous action was illegal: {e}. Correct it and resubmit a legal action."
         ));
     }
+    if let Some(left) = time_left {
+        let seconds = left.as_secs_f64().ceil() as u64;
+        s.push_str(&format!(
+            "\n\n## Time limit\nYou have {seconds} seconds left to complete this turn. Send your plan before the limit is reached; when it is up the current call is stopped and you get one short chance to send the plan, or the turn is skipped."
+        ));
+    }
     s
+}
+
+/// How long an HTTP request may take when there is no tighter turn limit.
+pub(crate) fn http_timeout() -> Duration {
+    Duration::from_secs(
+        std::env::var("CNA_HTTP_TIMEOUT_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(180),
+    )
+}
+
+/// Run a future under what is left of the active turn clock. A buffered provider
+/// reply or a stream that stops arriving is interrupted when the budget runs out.
+pub(crate) async fn within_remaining<T, F>(
+    clock: Option<&TurnClock>,
+    future: F,
+) -> Result<T, ModelError>
+where
+    F: std::future::Future<Output = Result<T, ModelError>>,
+{
+    let left = clock.and_then(TurnClock::remaining);
+    match left {
+        Some(left) if left.is_zero() => Err(ModelError::Timeout(
+            "the model had no time left to answer".to_string(),
+        )),
+        Some(left) => match tokio::time::timeout(left, future).await {
+            Ok(result) => result,
+            Err(_) => Err(ModelError::Timeout(
+                "the model was still answering".to_string(),
+            )),
+        },
+        None => future.await,
+    }
 }
 
 /// Parse a model's action JSON, tolerating wrappers (markdown fences, `<term>`
@@ -534,8 +598,9 @@ fn xml_parameters_to_json(content: &str) -> Option<serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_user_prompt, parse_action};
+    use super::{build_user_prompt, build_user_prompt_with_time, parse_action};
     use cna_engine::Action;
+    use std::time::Duration;
 
     #[test]
     fn memory_block_renders_as_its_own_section() {
@@ -548,6 +613,16 @@ mod tests {
         // No context (or only whitespace) leaves the prompt exactly as it was.
         assert_eq!(build_user_prompt("{}", None, None), "Observation:\n{}");
         assert_eq!(build_user_prompt("{}", None, Some("  \n ")), "Observation:\n{}");
+    }
+
+    #[test]
+    fn a_limited_turn_tells_the_model_how_long_it_has() {
+        let prompt = build_user_prompt_with_time("{}", None, None, Some(Duration::from_secs(30)));
+        assert!(prompt.contains("You have 30 seconds left to complete this turn"));
+        assert_eq!(
+            build_user_prompt_with_time("{}", None, None, None),
+            "Observation:\n{}"
+        );
     }
 
     #[test]

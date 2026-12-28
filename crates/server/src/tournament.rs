@@ -66,6 +66,9 @@ pub struct Tournament {
     pub scenario_id: String,
     pub both_sides: bool,
     pub keep_memory: bool,
+    /// Thinking time per turn, in seconds. Absent means unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_time_limit_secs: Option<u64>,
     pub players: Vec<Entrant>,
     pub games: Vec<Pairing>,
 }
@@ -196,6 +199,7 @@ mod tests {
             scenario_id: "campaign".into(),
             both_sides,
             keep_memory: false,
+            turn_time_limit_secs: None,
             players: Vec::new(),
             games: schedule(players, both_sides),
         }
@@ -267,6 +271,18 @@ mod tests {
         assert_eq!(loaded[0].games[0].status, GameStatus::Next);
         assert_eq!(loaded[0].games[0].game_id, None);
         assert!(!loaded[0].finished());
+    }
+
+    #[test]
+    fn a_turn_time_limit_survives_a_save_and_an_old_tournament_defaults_to_unlimited() {
+        let dir = std::env::temp_dir().join(format!("cna-tournament-limit-{}", std::process::id()));
+        let mut t = tournament(2, true);
+        t.turn_time_limit_secs = Some(30);
+        t.save(&dir).unwrap();
+        let loaded = load_all(&dir);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(loaded[0].turn_time_limit_secs, Some(30));
+        assert_eq!(tournament(2, true).turn_time_limit_secs, None);
     }
 
     #[test]

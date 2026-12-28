@@ -1,11 +1,16 @@
 //! Anthropic Messages API agent.
 
-use crate::adapter::{build_user_prompt, shown_prompt, Agent, AgentConfig, ModelError, ACTION_SCHEMA_DOC};
+use crate::adapter::{
+    build_user_prompt, build_user_prompt_with_time, http_timeout, shown_prompt, within_remaining,
+    Agent, AgentConfig, ModelError, ACTION_SCHEMA_DOC,
+};
+use crate::clock::{TurnClock, FORCED_PLAN_TIMEOUT};
 use crate::usage::Usage;
 use crate::watch::{is_event_stream, read_events, Thought, Watcher};
 use async_trait::async_trait;
 use cna_engine::{Action, ActionError, Observation};
 use serde_json::json;
+use std::time::Duration;
 
 pub struct AnthropicAgent {
     name: String,
@@ -27,13 +32,22 @@ impl AnthropicAgent {
             model: config.model.clone(),
             api_key,
             temperature: config.temperature,
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .timeout(http_timeout())
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
             watcher: None,
         }
     }
 
     /// Stream plans to `watcher` as they are written.
     pub fn watched(mut self, watcher: Option<Watcher>) -> Self {
+        if watcher.is_some() {
+            self.client = reqwest::Client::builder()
+                .read_timeout(http_timeout())
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new());
+        }
         self.watcher = watcher;
         self
     }
@@ -44,16 +58,34 @@ impl AnthropicAgent {
         }
     }
 
-    /// Pass on one content block, or one piece of it, and return its answer text.
-    fn hear(&self, block: &serde_json::Value) -> String {
+    /// Pass on one content block, or one piece of it, into the answer so far.
+    fn hear(&self, block: &serde_json::Value, answer: &mut AnthropicAnswer) {
         if let Some(thinking) = block["thinking"].as_str().filter(|t| !t.is_empty()) {
             self.tell(Thought::Thinking(thinking.to_string()));
+            answer.thinking.push_str(thinking);
         }
-        let reply = block["text"].as_str().unwrap_or_default();
-        if !reply.is_empty() {
+        if let Some(reply) = block["text"].as_str().filter(|t| !t.is_empty()) {
             self.tell(Thought::Reply(reply.to_string()));
+            answer.reply.push_str(reply);
         }
-        reply.to_string()
+    }
+}
+
+#[derive(Default)]
+struct AnthropicAnswer {
+    thinking: String,
+    reply: String,
+}
+
+impl AnthropicAnswer {
+    fn plan(&self) -> Result<Vec<Action>, ModelError> {
+        crate::adapter::parse_plan(&self.reply).map_err(|error| {
+            if self.reply.trim().is_empty() {
+                ModelError::Parse("the answer had no plan in it".to_string())
+            } else {
+                error
+            }
+        })
     }
 }
 
@@ -77,13 +109,18 @@ impl Agent for AnthropicAgent {
         feedback: Option<&ActionError>,
         context: Option<&str>,
     ) -> Result<Vec<Action>, ModelError> {
-        let started = std::time::Instant::now();
-        let mut usage = serde_json::Value::Null;
-        let plan = self.request_plan(obs, feedback, context, &mut usage).await;
-        self.tell(Thought::Done {
-            usage: Usage::from_anthropic(&usage),
-            ms: started.elapsed().as_millis() as u64,
-        });
+        self.act_with_clock(obs, feedback, context, TurnClock::new(None))
+            .await
+    }
+
+    async fn act_with_clock(
+        &self,
+        obs: &Observation,
+        feedback: Option<&ActionError>,
+        context: Option<&str>,
+        clock: TurnClock,
+    ) -> Result<Vec<Action>, ModelError> {
+        let plan = self.request_plan(obs, feedback, context, &clock).await;
         if let Err(error) = &plan {
             self.tell(Thought::Failed(error.to_string()));
         }
@@ -123,14 +160,113 @@ impl AnthropicAgent {
         obs: &Observation,
         feedback: Option<&ActionError>,
         context: Option<&str>,
-        usage: &mut serde_json::Value,
+        clock: &TurnClock,
     ) -> Result<Vec<Action>, ModelError> {
         let obs_json = serde_json::to_string(obs).map_err(|e| ModelError::Parse(e.to_string()))?;
-        let prompt = build_user_prompt(&obs_json, feedback, context);
+        let base = build_user_prompt(&obs_json, feedback, context);
+        let prompt = build_user_prompt_with_time(&obs_json, feedback, context, clock.remaining());
+        if clock.expired() {
+            return self.force_plan(obs.turn, &base, None, clock).await;
+        }
         self.tell(Thought::Asked {
             turn: obs.turn,
             prompt: shown_prompt(ACTION_SCHEMA_DOC, &prompt),
         });
+        let mut answer = AnthropicAnswer::default();
+        if let Err(error) = self.complete(&prompt, Some(clock), None, &mut answer).await {
+            return match error {
+                ModelError::Timeout(_) => {
+                    self.force_plan(obs.turn, &base, Some(&answer.thinking), clock)
+                        .await
+                }
+                other => Err(other),
+            };
+        }
+        answer.plan()
+    }
+
+    async fn complete(
+        &self,
+        prompt: &str,
+        clock: Option<&TurnClock>,
+        hard_limit: Option<Duration>,
+        answer: &mut AnthropicAnswer,
+    ) -> Result<(), ModelError> {
+        let started = std::time::Instant::now();
+        let mut usage = serde_json::Value::Null;
+        let outcome = match hard_limit {
+            Some(limit) => {
+                match tokio::time::timeout(limit, self.send(prompt, answer, &mut usage, clock))
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(_) => Err(ModelError::Timeout(
+                        "the forced decision ran out of time".to_string(),
+                    )),
+                }
+            }
+            None => self.send(prompt, answer, &mut usage, clock).await,
+        };
+        self.tell(Thought::Done {
+            usage: Usage::from_anthropic(&usage),
+            ms: started.elapsed().as_millis() as u64,
+        });
+        outcome
+    }
+
+    async fn force_plan(
+        &self,
+        turn: u32,
+        base_prompt: &str,
+        thinking: Option<&str>,
+        clock: &TurnClock,
+    ) -> Result<Vec<Action>, ModelError> {
+        if !clock.take_forced() {
+            return Err(ModelError::Timeout(
+                "the forced decision was already used this turn".to_string(),
+            ));
+        }
+        let mut forced = format!(
+            "{base_prompt}\n\n## Time is up\nThe time limit for this turn has been reached. Send your plan NOW as JSON in the format described above, without further reasoning."
+        );
+        if let Some(notes) = thinking.map(str::trim).filter(|note| !note.is_empty()) {
+            let mut start = notes.len().saturating_sub(60_000);
+            while !notes.is_char_boundary(start) {
+                start += 1;
+            }
+            forced.push_str("\n\n## Your reasoning so far this turn\n");
+            forced.push_str(&notes[start..]);
+        }
+        self.tell(Thought::Asked {
+            turn,
+            prompt: shown_prompt(ACTION_SCHEMA_DOC, &forced),
+        });
+        self.tell(Thought::Forced(
+            "Time limit reached; asking for the plan now.".to_string(),
+        ));
+        let mut answer = AnthropicAnswer::default();
+        self.complete(&forced, None, Some(FORCED_PLAN_TIMEOUT), &mut answer)
+            .await?;
+        let plan = answer.plan().map_err(|error| {
+            ModelError::Timeout(format!(
+                "time is up and the forced answer could not be used: {error}"
+            ))
+        })?;
+        if plan.is_empty() {
+            return Err(ModelError::Timeout(
+                "time is up and the forced answer had no actions".to_string(),
+            ));
+        }
+        Ok(plan)
+    }
+
+    async fn send(
+        &self,
+        prompt: &str,
+        answer: &mut AnthropicAnswer,
+        usage: &mut serde_json::Value,
+        clock: Option<&TurnClock>,
+    ) -> Result<(), ModelError> {
         let mut body = json!({
             "model": self.model,
             "max_tokens": 4096,
@@ -143,35 +279,45 @@ impl AnthropicAgent {
         if self.temperature > 0.0 {
             body["temperature"] = json!(self.temperature);
         }
-        if self.watcher.is_some() {
+        // Anthropic thinking is opt-in, so a forced call omits it already.
+        if self.watcher.is_some() || clock.is_some_and(TurnClock::is_limited) {
             body["stream"] = json!(true);
         }
 
-        let resp = self
-            .client
-            .post("https://api.anthropic.com/v1/messages")
-            .header("x-api-key", &self.api_key)
-            .header("anthropic-version", "2023-06-01")
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| ModelError::Http(e.to_string()))?;
+        let sent = within_remaining(clock, async {
+            self.client
+                .post("https://api.anthropic.com/v1/messages")
+                .header("x-api-key", &self.api_key)
+                .header("anthropic-version", "2023-06-01")
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| ModelError::Http(e.to_string()))
+        })
+        .await?;
+        let resp = sent;
 
         let status = resp.status();
         if status.is_success() && is_event_stream(&resp) {
-            let mut content = String::new();
-            read_events(resp, |event| {
-                if event["type"] == "content_block_delta" {
-                    content.push_str(&self.hear(&event["delta"]));
-                }
-                Usage::update_anthropic(usage, &event["message"]["usage"]);
-                Usage::update_anthropic(usage, &event["usage"]);
-                Ok(())
-            })
-            .await?;
-            return crate::adapter::parse_plan(&content);
+            let read = async {
+                read_events(resp, |event| {
+                    if event["type"] == "content_block_delta" {
+                        self.hear(&event["delta"], answer);
+                    }
+                    Usage::update_anthropic(usage, &event["message"]["usage"]);
+                    Usage::update_anthropic(usage, &event["usage"]);
+                    Ok(())
+                })
+                .await
+            };
+            return within_remaining(clock, read).await;
         }
-        let text = resp.text().await.map_err(|e| ModelError::Http(e.to_string()))?;
+        let text = within_remaining(clock, async {
+            resp.text()
+                .await
+                .map_err(|e| ModelError::Http(e.to_string()))
+        })
+        .await?;
         if !status.is_success() {
             return Err(ModelError::Api(format!("{status}: {text}")));
         }
@@ -180,12 +326,9 @@ impl AnthropicAgent {
             serde_json::from_str(&text).map_err(|e| ModelError::Parse(e.to_string()))?;
         Usage::update_anthropic(usage, &v["usage"]);
         for block in v["content"].as_array().into_iter().flatten() {
-            self.hear(block);
+            self.hear(block, answer);
         }
-        let content = extract_text(&v)
-            .ok_or_else(|| ModelError::Parse("no assistant text content".to_string()))?;
-        let plan: Vec<Action> = crate::adapter::parse_plan(&content)?;
-        Ok(plan)
+        Ok(())
     }
 }
 

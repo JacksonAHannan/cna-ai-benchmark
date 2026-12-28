@@ -2,6 +2,7 @@
 
 pub mod adapter;
 pub mod anthropic;
+pub mod clock;
 pub mod env;
 pub mod game;
 pub mod memory;
@@ -13,9 +14,10 @@ pub mod usage;
 pub mod watch;
 
 pub use adapter::{build_agent, build_watched_agent, parse_plan, Agent, AgentConfig, ModelError, Provider, ACTION_SCHEMA_DOC};
+pub use clock::TurnClock;
 pub use game::{
     run_streaming, run_streaming_team, run_streaming_with_control, run_streaming_with_memory,
-    GameStats, RunResult, TurnGate,
+    run_streaming_with_time_limit, GameStats, RunResult, TurnGate,
 };
 pub use memory::{
     outcome_text, render_event, run_session_id, session_id, MemoryAgent, MemoryClient, MemoryEvent,

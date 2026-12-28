@@ -1,11 +1,16 @@
 //! OpenAI (and any OpenAI-compatible) chat-completions agent.
 
-use crate::adapter::{build_user_prompt, shown_prompt, Agent, AgentConfig, ModelError, ACTION_SCHEMA_DOC};
+use crate::adapter::{
+    build_user_prompt, build_user_prompt_with_time, http_timeout, shown_prompt, within_remaining,
+    Agent, AgentConfig, ModelError, ACTION_SCHEMA_DOC,
+};
+use crate::clock::{TurnClock, FORCED_PLAN_TIMEOUT};
 use crate::usage::Usage;
 use crate::watch::{is_event_stream, read_events, Thought, Watcher};
 use async_trait::async_trait;
 use cna_engine::{Action, ActionError, Observation};
 use serde_json::json;
+use std::time::Duration;
 
 pub struct OpenAiAgent {
     name: String,
@@ -140,12 +145,6 @@ fn tail(text: &str, limit: usize) -> &str {
     &text[start..]
 }
 
-fn http_timeout() -> std::time::Duration {
-    std::time::Duration::from_secs(
-        std::env::var("CNA_HTTP_TIMEOUT_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(180),
-    )
-}
-
 fn opencode_session_header(name: &str) -> String {
     let mut slug: String = name
         .chars()
@@ -187,7 +186,18 @@ impl Agent for OpenAiAgent {
         feedback: Option<&ActionError>,
         context: Option<&str>,
     ) -> Result<Vec<Action>, ModelError> {
-        let plan = self.request_plan(obs, feedback, context).await;
+        self.act_with_clock(obs, feedback, context, TurnClock::new(None))
+            .await
+    }
+
+    async fn act_with_clock(
+        &self,
+        obs: &Observation,
+        feedback: Option<&ActionError>,
+        context: Option<&str>,
+        clock: TurnClock,
+    ) -> Result<Vec<Action>, ModelError> {
+        let plan = self.request_plan(obs, feedback, context, &clock).await;
         if let Err(error) = &plan {
             self.tell(Thought::Failed(error.to_string()));
         }
@@ -264,14 +274,31 @@ impl OpenAiAgent {
         obs: &Observation,
         feedback: Option<&ActionError>,
         context: Option<&str>,
+        clock: &TurnClock,
     ) -> Result<Vec<Action>, ModelError> {
         let obs_json = serde_json::to_string(obs).map_err(|e| ModelError::Parse(e.to_string()))?;
-        let prompt = build_user_prompt(&obs_json, feedback, context);
+        let base = build_user_prompt(&obs_json, feedback, context);
+        let prompt = build_user_prompt_with_time(&obs_json, feedback, context, clock.remaining());
+        if clock.expired() {
+            return self.force_plan(obs.turn, &base, None, clock).await;
+        }
         self.tell(Thought::Asked {
             turn: obs.turn,
             prompt: shown_prompt(&self.system_prompt(), &prompt),
         });
-        let answer = self.complete(&prompt).await?;
+        let mut answer = Answer::default();
+        if let Err(error) = self
+            .complete(&prompt, Some(clock), None, &mut answer, false)
+            .await
+        {
+            return match error {
+                ModelError::Timeout(_) => {
+                    self.force_plan(obs.turn, &base, Some(&answer.thinking), clock)
+                        .await
+                }
+                other => Err(other),
+            };
+        }
         let error = match answer.plan() {
             Err(error) if !answer.thinking.trim().is_empty() => error,
             plan => return plan,
@@ -279,32 +306,129 @@ impl OpenAiAgent {
         // The thinking is done and only the answer went wrong, so hand the
         // reasoning back instead of paying for it again.
         self.tell(Thought::Failed(error.to_string()));
+        if clock.expired() {
+            return self
+                .force_plan(obs.turn, &base, Some(&answer.thinking), clock)
+                .await;
+        }
         let notes = tail(&answer.thinking, NOTES_LIMIT);
+        let retry_prompt = build_user_prompt_with_time(&obs_json, feedback, context, clock.remaining());
         let retry = format!(
-            "{prompt}\n\n## Your reasoning so far this week\n{notes}\n\nYou have already thought this through, but your answer could not be used: {error}. Do not start over. Send the plan you settled on now, as JSON in the format described above."
+            "{retry_prompt}\n\n## Your reasoning so far this week\n{notes}\n\nYou have already thought this through, but your answer could not be used: {error}. Do not start over. Send the plan you settled on now, as JSON in the format described above."
         );
         self.tell(Thought::Asked {
             turn: obs.turn,
             prompt: shown_prompt(&self.system_prompt(), &retry),
         });
-        self.complete(&retry).await?.plan()
+        let mut retry_answer = Answer::default();
+        if let Err(error) = self
+            .complete(&retry, Some(clock), None, &mut retry_answer, false)
+            .await
+        {
+            return match error {
+                ModelError::Timeout(_) => {
+                    let notes = if retry_answer.thinking.trim().is_empty() {
+                        answer.thinking.as_str()
+                    } else {
+                        retry_answer.thinking.as_str()
+                    };
+                    self.force_plan(obs.turn, &base, Some(notes), clock).await
+                }
+                other => Err(other),
+            };
+        }
+        retry_answer.plan()
     }
 
-    /// One call to the model.
-    async fn complete(&self, prompt: &str) -> Result<Answer, ModelError> {
+    /// One call to the model under the turn's clock, or a short hard limit for a
+    /// forced decision.
+    async fn complete(
+        &self,
+        prompt: &str,
+        clock: Option<&TurnClock>,
+        hard_limit: Option<Duration>,
+        answer: &mut Answer,
+        force_effort: bool,
+    ) -> Result<(), ModelError> {
         let started = std::time::Instant::now();
         let mut usage = None;
-        let answer = self.send(prompt, &mut usage).await;
+        let outcome = match hard_limit {
+            Some(limit) => match tokio::time::timeout(
+                limit,
+                self.send(prompt, answer, &mut usage, clock, force_effort),
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(ModelError::Timeout(
+                    "the forced decision ran out of time".to_string(),
+                )),
+            },
+            None => {
+                self.send(prompt, answer, &mut usage, clock, force_effort)
+                    .await
+            }
+        };
         self.tell(Thought::Done {
             usage,
             ms: started.elapsed().as_millis() as u64,
         });
-        answer
+        outcome
+    }
+
+    /// The one short follow-up after the turn's time is up.
+    async fn force_plan(
+        &self,
+        turn: u32,
+        base_prompt: &str,
+        thinking: Option<&str>,
+        clock: &TurnClock,
+    ) -> Result<Vec<Action>, ModelError> {
+        if !clock.take_forced() {
+            return Err(ModelError::Timeout(
+                "the forced decision was already used this turn".to_string(),
+            ));
+        }
+        let mut forced = format!(
+            "{base_prompt}\n\n## Time is up\nThe time limit for this turn has been reached. Send your plan NOW as JSON in the format described above, without further reasoning."
+        );
+        if let Some(notes) = thinking.map(str::trim).filter(|note| !note.is_empty()) {
+            forced.push_str("\n\n## Your reasoning so far this turn\n");
+            forced.push_str(tail(notes, NOTES_LIMIT));
+        }
+        self.tell(Thought::Asked {
+            turn,
+            prompt: shown_prompt(&self.system_prompt(), &forced),
+        });
+        self.tell(Thought::Forced(
+            "Time limit reached; asking for the plan now.".to_string(),
+        ));
+        let mut answer = Answer::default();
+        self.complete(&forced, None, Some(FORCED_PLAN_TIMEOUT), &mut answer, true)
+            .await?;
+        let plan = answer.plan().map_err(|error| {
+            ModelError::Timeout(format!(
+                "time is up and the forced answer could not be used: {error}"
+            ))
+        })?;
+        if plan.is_empty() {
+            return Err(ModelError::Timeout(
+                "time is up and the forced answer had no actions".to_string(),
+            ));
+        }
+        Ok(plan)
     }
 
     /// `usage` is filled in as soon as it is known, so a call that breaks off
     /// later still counts.
-    async fn send(&self, prompt: &str, usage: &mut Option<Usage>) -> Result<Answer, ModelError> {
+    async fn send(
+        &self,
+        prompt: &str,
+        answer: &mut Answer,
+        usage: &mut Option<Usage>,
+        clock: Option<&TurnClock>,
+        force_effort: bool,
+    ) -> Result<(), ModelError> {
         let mut body = json!({
             "model": self.model,
             "messages": [
@@ -318,7 +442,12 @@ impl OpenAiAgent {
         // A reasoning model asked to answer with a small JSON array will still
         // spend hundreds of tokens thinking about it. `minimal` is the lowest the
         // gateway honours, and measured, it turns 500 reasoning tokens into 6.
-        if let Some(effort) = &self.reasoning_effort {
+        let effort = if force_effort {
+            Some("minimal".to_string())
+        } else {
+            self.reasoning_effort.clone()
+        };
+        if let Some(effort) = effort {
             body["reasoning_effort"] = json!(effort);
         }
         if self.json_mode {
@@ -329,7 +458,8 @@ impl OpenAiAgent {
             body["temperature"] = json!(self.temperature);
         }
 
-        if self.watcher.is_some() {
+        let stream = self.watcher.is_some() || clock.is_some_and(TurnClock::is_limited);
+        if stream {
             body["stream"] = json!(true);
             body["stream_options"] = json!({"include_usage": true});
         }
@@ -357,13 +487,37 @@ impl OpenAiAgent {
             for (name, value) in &self.headers {
                 request = request.header(name.as_str(), value.as_str());
             }
-            match request.json(&body).send().await {
+            let started = std::time::Instant::now();
+            let sent = match clock.and_then(TurnClock::remaining) {
+                Some(left) if left.is_zero() => {
+                    return Err(ModelError::Timeout(
+                        "the model had no time left to answer".to_string(),
+                    ))
+                }
+                Some(left) => match tokio::time::timeout(left, request.json(&body).send()).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        return Err(ModelError::Timeout(
+                            "the model was still answering".to_string(),
+                        ))
+                    }
+                },
+                None => request.json(&body).send().await,
+            };
+            let spent = started.elapsed();
+            match sent {
                 Ok(response) => break response,
                 Err(error) if attempt < 2 && error.is_connect() => {
+                    if let Some(clock) = clock {
+                        clock.refund(spent);
+                    }
                     eprintln!("cna-bench: transport error, retrying on a new connection: {error}");
                     self.tell(Thought::Retrying(error.to_string()));
                 }
                 Err(error) if attempt < 2 && error.is_request() => {
+                    if let Some(clock) = clock {
+                        clock.refund(spent);
+                    }
                     eprintln!("cna-bench: request error, retrying: {error}");
                     self.tell(Thought::Retrying(error.to_string()));
                 }
@@ -375,19 +529,25 @@ impl OpenAiAgent {
         if std::env::var("CNA_DEBUG_REQ").is_ok() {
             eprintln!("cna-bench: response {status}");
         }
-        let mut answer = Answer::default();
         if status.is_success() && is_event_stream(&resp) {
-            read_events(resp, |event| {
-                let choice = &event["choices"][0];
-                self.hear(choice, &choice["delta"], &mut answer);
-                // Counts are running totals, so the last one stands.
-                *usage = Usage::from_openai(&event["usage"]).or(*usage);
-                Ok(())
-            })
-            .await?;
-            return Ok(answer);
+            let read = async {
+                read_events(resp, |event| {
+                    let choice = &event["choices"][0];
+                    self.hear(choice, &choice["delta"], answer);
+                    // Counts are running totals, so the last one stands.
+                    *usage = Usage::from_openai(&event["usage"]).or(*usage);
+                    Ok(())
+                })
+                .await
+            };
+            return within_remaining(clock, read).await;
         }
-        let text = resp.text().await.map_err(|e| ModelError::Http(e.to_string()))?;
+        let text = within_remaining(clock, async {
+            resp.text()
+                .await
+                .map_err(|e| ModelError::Http(e.to_string()))
+        })
+        .await?;
         if std::env::var("CNA_DEBUG_REQ").is_ok() {
             eprintln!("cna-bench: body {} bytes", text.len());
         }
@@ -399,8 +559,8 @@ impl OpenAiAgent {
             serde_json::from_str(&text).map_err(|e| ModelError::Parse(e.to_string()))?;
         *usage = Usage::from_openai(&v["usage"]);
         let choice = &v["choices"][0];
-        self.hear(choice, &choice["message"], &mut answer);
-        Ok(answer)
+        self.hear(choice, &choice["message"], answer);
+        Ok(())
     }
 }
 
