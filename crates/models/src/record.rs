@@ -111,6 +111,9 @@ pub struct Decision {
     /// True for an `EndTurn` the driver issued because the agent never did.
     #[serde(default)]
     pub implicit: bool,
+    /// True when this plan came from the short forced follow-up after time ran out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forced: bool,
     /// Set when the model failed to produce a plan at all (transport/parse error).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_error: Option<String>,

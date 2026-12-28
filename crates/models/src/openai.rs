@@ -1,8 +1,8 @@
 //! OpenAI (and any OpenAI-compatible) chat-completions agent.
 
 use crate::adapter::{
-    build_user_prompt, build_user_prompt_with_time, http_timeout, shown_prompt, within_remaining,
-    Agent, AgentConfig, ModelError, ACTION_SCHEMA_DOC,
+    build_user_prompt, build_user_prompt_with_time, connect_timeout, http_timeout, shown_prompt,
+    within_remaining, Agent, AgentConfig, ModelError, ACTION_SCHEMA_DOC,
 };
 use crate::clock::{TurnClock, FORCED_PLAN_TIMEOUT};
 use crate::usage::Usage;
@@ -65,6 +65,7 @@ impl OpenAiAgent {
             // produces nothing. Fail the call and let the engine skip the turn.
             client: reqwest::Client::builder()
                 .timeout(http_timeout())
+                .connect_timeout(connect_timeout())
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
             watcher: None,
@@ -77,6 +78,7 @@ impl OpenAiAgent {
         if watcher.is_some() {
             self.client = reqwest::Client::builder()
                 .read_timeout(http_timeout())
+                .connect_timeout(connect_timeout())
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new());
         }
@@ -106,6 +108,14 @@ impl OpenAiAgent {
     }
 }
 
+/// Which reasoning effort a request should carry.
+#[derive(Clone, Copy)]
+enum EffortMode {
+    Configured,
+    Forced,
+    Omit,
+}
+
 /// What came back from one call.
 #[derive(Default)]
 struct Answer {
@@ -126,6 +136,28 @@ impl Answer {
                 error
             }
         })
+    }
+}
+
+fn usable_plan(answer: &Answer) -> Option<Vec<Action>> {
+    let plan = answer.plan().ok()?;
+    if plan.is_empty() {
+        None
+    } else {
+        Some(plan)
+    }
+}
+
+fn reasoning_effort_rejected(error: &ModelError) -> bool {
+    matches!(error, ModelError::Api(message)
+        if message.contains("400") && message.contains("reasoning_effort"))
+}
+
+fn forced_effort(configured: Option<&str>) -> Option<&'static str> {
+    match configured {
+        Some("none") => Some("none"),
+        Some(_) => Some("minimal"),
+        None => None,
     }
 }
 
@@ -280,7 +312,7 @@ impl OpenAiAgent {
         let base = build_user_prompt(&obs_json, feedback, context);
         let prompt = build_user_prompt_with_time(&obs_json, feedback, context, clock.remaining());
         if clock.expired() {
-            return self.force_plan(obs.turn, &base, None, clock).await;
+            return self.force_plan(obs.turn, &base, None, None, clock).await;
         }
         self.tell(Thought::Asked {
             turn: obs.turn,
@@ -288,18 +320,42 @@ impl OpenAiAgent {
         });
         let mut answer = Answer::default();
         if let Err(error) = self
-            .complete(&prompt, Some(clock), None, &mut answer, false)
+            .complete(&prompt, Some(clock), None, &mut answer, EffortMode::Configured)
             .await
         {
+            if let Some(plan) = usable_plan(&answer) {
+                return Ok(plan);
+            }
             return match error {
                 ModelError::Timeout(_) => {
-                    self.force_plan(obs.turn, &base, Some(&answer.thinking), clock)
-                        .await
+                    self.force_plan(
+                        obs.turn,
+                        &base,
+                        Some(&answer.thinking),
+                        Some(&answer.reply),
+                        clock,
+                    )
+                    .await
                 }
                 other => Err(other),
             };
         }
-        let error = match answer.plan() {
+        let plan = answer.plan();
+        if clock.expired() && !matches!(&plan, Ok(actions) if !actions.is_empty()) {
+            if let Err(error) = &plan {
+                self.tell(Thought::Failed(error.to_string()));
+            }
+            return self
+                .force_plan(
+                    obs.turn,
+                    &base,
+                    Some(&answer.thinking),
+                    Some(&answer.reply),
+                    clock,
+                )
+                .await;
+        }
+        let error = match plan {
             Err(error) if !answer.thinking.trim().is_empty() => error,
             plan => return plan,
         };
@@ -308,7 +364,13 @@ impl OpenAiAgent {
         self.tell(Thought::Failed(error.to_string()));
         if clock.expired() {
             return self
-                .force_plan(obs.turn, &base, Some(&answer.thinking), clock)
+                .force_plan(
+                    obs.turn,
+                    &base,
+                    Some(&answer.thinking),
+                    Some(&answer.reply),
+                    clock,
+                )
                 .await;
         }
         let notes = tail(&answer.thinking, NOTES_LIMIT);
@@ -322,22 +384,50 @@ impl OpenAiAgent {
         });
         let mut retry_answer = Answer::default();
         if let Err(error) = self
-            .complete(&retry, Some(clock), None, &mut retry_answer, false)
+            .complete(&retry, Some(clock), None, &mut retry_answer, EffortMode::Configured)
             .await
         {
+            if let Some(plan) = usable_plan(&retry_answer) {
+                return Ok(plan);
+            }
             return match error {
                 ModelError::Timeout(_) => {
-                    let notes = if retry_answer.thinking.trim().is_empty() {
+                    let thinking = if retry_answer.thinking.trim().is_empty() {
                         answer.thinking.as_str()
                     } else {
                         retry_answer.thinking.as_str()
                     };
-                    self.force_plan(obs.turn, &base, Some(notes), clock).await
+                    let reply = if retry_answer.reply.trim().is_empty() {
+                        answer.reply.as_str()
+                    } else {
+                        retry_answer.reply.as_str()
+                    };
+                    self.force_plan(obs.turn, &base, Some(thinking), Some(reply), clock)
+                        .await
                 }
                 other => Err(other),
             };
         }
-        retry_answer.plan()
+        let retry_plan = retry_answer.plan();
+        if clock.expired() && !matches!(&retry_plan, Ok(actions) if !actions.is_empty()) {
+            if let Err(error) = &retry_plan {
+                self.tell(Thought::Failed(error.to_string()));
+            }
+            let thinking = if retry_answer.thinking.trim().is_empty() {
+                answer.thinking.as_str()
+            } else {
+                retry_answer.thinking.as_str()
+            };
+            let reply = if retry_answer.reply.trim().is_empty() {
+                answer.reply.as_str()
+            } else {
+                retry_answer.reply.as_str()
+            };
+            return self
+                .force_plan(obs.turn, &base, Some(thinking), Some(reply), clock)
+                .await;
+        }
+        retry_plan
     }
 
     /// One call to the model under the turn's clock, or a short hard limit for a
@@ -348,14 +438,14 @@ impl OpenAiAgent {
         clock: Option<&TurnClock>,
         hard_limit: Option<Duration>,
         answer: &mut Answer,
-        force_effort: bool,
+        effort_mode: EffortMode,
     ) -> Result<(), ModelError> {
         let started = std::time::Instant::now();
         let mut usage = None;
         let outcome = match hard_limit {
             Some(limit) => match tokio::time::timeout(
                 limit,
-                self.send(prompt, answer, &mut usage, clock, force_effort),
+                self.send(prompt, answer, &mut usage, clock, effort_mode),
             )
             .await
             {
@@ -365,12 +455,12 @@ impl OpenAiAgent {
                 )),
             },
             None => {
-                self.send(prompt, answer, &mut usage, clock, force_effort)
+                self.send(prompt, answer, &mut usage, clock, effort_mode)
                     .await
             }
         };
         self.tell(Thought::Done {
-            usage,
+            usage: if outcome.is_ok() { usage } else { None },
             ms: started.elapsed().as_millis() as u64,
         });
         outcome
@@ -382,6 +472,7 @@ impl OpenAiAgent {
         turn: u32,
         base_prompt: &str,
         thinking: Option<&str>,
+        reply: Option<&str>,
         clock: &TurnClock,
     ) -> Result<Vec<Action>, ModelError> {
         if !clock.take_forced() {
@@ -396,6 +487,10 @@ impl OpenAiAgent {
             forced.push_str("\n\n## Your reasoning so far this turn\n");
             forced.push_str(tail(notes, NOTES_LIMIT));
         }
+        if let Some(answer) = reply.map(str::trim).filter(|text| !text.is_empty()) {
+            forced.push_str("\n\n## Your answer so far this turn\n");
+            forced.push_str(tail(answer, NOTES_LIMIT));
+        }
         self.tell(Thought::Asked {
             turn,
             prompt: shown_prompt(&self.system_prompt(), &forced),
@@ -403,9 +498,43 @@ impl OpenAiAgent {
         self.tell(Thought::Forced(
             "Time limit reached; asking for the plan now.".to_string(),
         ));
+        let deadline = std::time::Instant::now() + FORCED_PLAN_TIMEOUT;
         let mut answer = Answer::default();
-        self.complete(&forced, None, Some(FORCED_PLAN_TIMEOUT), &mut answer, true)
-            .await?;
+        let mut outcome = self
+            .complete(
+                &forced,
+                None,
+                Some(FORCED_PLAN_TIMEOUT),
+                &mut answer,
+                EffortMode::Forced,
+            )
+            .await;
+        if matches!(&outcome, Err(error) if reasoning_effort_rejected(error)) {
+            let left = deadline
+                .checked_duration_since(std::time::Instant::now())
+                .filter(|left| !left.is_zero());
+            match left {
+                Some(left) => {
+                    let mut retried = Answer::default();
+                    outcome = self
+                        .complete(&forced, None, Some(left), &mut retried, EffortMode::Omit)
+                        .await;
+                    answer = retried;
+                }
+                None => {
+                    outcome = Err(ModelError::Timeout(
+                        "the forced decision ran out of time".to_string(),
+                    ));
+                }
+            }
+        }
+        if let Err(error) = outcome {
+            if let Some(plan) = usable_plan(&answer) {
+                clock.mark_forced_plan();
+                return Ok(plan);
+            }
+            return Err(error);
+        }
         let plan = answer.plan().map_err(|error| {
             ModelError::Timeout(format!(
                 "time is up and the forced answer could not be used: {error}"
@@ -416,18 +545,19 @@ impl OpenAiAgent {
                 "time is up and the forced answer had no actions".to_string(),
             ));
         }
+        clock.mark_forced_plan();
         Ok(plan)
     }
 
-    /// `usage` is filled in as soon as it is known, so a call that breaks off
-    /// later still counts.
+    /// Fill in the call's token usage as it arrives; the caller reports it only
+    /// when the call completes.
     async fn send(
         &self,
         prompt: &str,
         answer: &mut Answer,
         usage: &mut Option<Usage>,
         clock: Option<&TurnClock>,
-        force_effort: bool,
+        effort_mode: EffortMode,
     ) -> Result<(), ModelError> {
         let mut body = json!({
             "model": self.model,
@@ -439,13 +569,16 @@ impl OpenAiAgent {
         if let Some(limit) = self.max_tokens {
             body["max_tokens"] = json!(limit);
         }
-        // A reasoning model asked to answer with a small JSON array will still
-        // spend hundreds of tokens thinking about it. `minimal` is the lowest the
-        // gateway honours, and measured, it turns 500 reasoning tokens into 6.
-        let effort = if force_effort {
-            Some("minimal".to_string())
-        } else {
-            self.reasoning_effort.clone()
+        // A forced call lowers an effort the player configured so the quick answer
+        // is not spent thinking; a player with `none` keeps it. A player with no
+        // effort configured gets no field at all, because non-reasoning models
+        // and some gateways reject `reasoning_effort`.
+        let effort = match effort_mode {
+            EffortMode::Configured => self.reasoning_effort.clone(),
+            EffortMode::Forced => {
+                forced_effort(self.reasoning_effort.as_deref()).map(str::to_string)
+            }
+            EffortMode::Omit => None,
         };
         if let Some(effort) = effort {
             body["reasoning_effort"] = json!(effort);
@@ -507,17 +640,17 @@ impl OpenAiAgent {
             let spent = started.elapsed();
             match sent {
                 Ok(response) => break response,
-                Err(error) if attempt < 2 && error.is_connect() => {
+                Err(error) if error.is_connect() => {
                     if let Some(clock) = clock {
                         clock.refund(spent);
+                    }
+                    if attempt >= 2 {
+                        return Err(ModelError::Http(error.to_string()));
                     }
                     eprintln!("cna-bench: transport error, retrying on a new connection: {error}");
                     self.tell(Thought::Retrying(error.to_string()));
                 }
                 Err(error) if attempt < 2 && error.is_request() => {
-                    if let Some(clock) = clock {
-                        clock.refund(spent);
-                    }
                     eprintln!("cna-bench: request error, retrying: {error}");
                     self.tell(Thought::Retrying(error.to_string()));
                 }
@@ -616,5 +749,12 @@ mod tests {
     fn a_long_text_keeps_its_end_on_a_whole_character() {
         assert_eq!(tail("abc", 10), "abc");
         assert_eq!(tail("aéb", 2), "b");
+    }
+
+    #[test]
+    fn forced_effort_keeps_none_and_omits_an_unset_effort() {
+        assert_eq!(forced_effort(None), None);
+        assert_eq!(forced_effort(Some("none")), Some("none"));
+        assert_eq!(forced_effort(Some("high")), Some("minimal"));
     }
 }

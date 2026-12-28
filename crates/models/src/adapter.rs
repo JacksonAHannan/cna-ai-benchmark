@@ -35,7 +35,8 @@ pub struct AgentConfig {
     /// How much thinking a reasoning model is allowed to do before answering.
     /// `minimal` (or `none`) turns a 500-token deliberation into a 20-token one:
     /// the plan is a small JSON array, and the model does not need to reason its
-    /// way to it. Defaults to `CNA_REASONING_EFFORT`, else `minimal`.
+    /// way to it. Unset sends no field unless `CNA_REASONING_EFFORT` is set; a
+    /// forced follow-up lowers a configured effort to `minimal`, except `none`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
     /// Extra request headers, for gateways that route by session or vendor.
@@ -234,6 +235,14 @@ pub fn build_user_prompt_with_time(
 pub(crate) fn http_timeout() -> Duration {
     Duration::from_secs(
         std::env::var("CNA_HTTP_TIMEOUT_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(180),
+    )
+}
+
+/// How long the client may wait for DNS, TCP and TLS setup before a failed
+/// connection attempt is refunded to the turn clock.
+pub(crate) fn connect_timeout() -> Duration {
+    Duration::from_secs(
+        std::env::var("CNA_CONNECT_TIMEOUT_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(10),
     )
 }
 

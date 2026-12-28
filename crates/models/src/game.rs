@@ -292,6 +292,7 @@ impl Submission {
             rejected,
             ended_turn,
             implicit: self.implicit,
+            forced: false,
             model_error,
         }
     }
@@ -356,6 +357,7 @@ pub async fn run_streaming_with_control(
 }
 
 /// The same driver with a thinking-time budget for each side's turn.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_streaming_with_time_limit(
     mut state: GameState,
     allied: Arc<dyn Agent>,
@@ -455,6 +457,7 @@ pub async fn run_streaming_with_time_limit(
             })
             .await;
             let Some(attempt) = asked else { break 'game };
+            let forced_plan = clock_for_call.take_forced_plan();
             let plan = match attempt {
                 Ok(p) if !p.is_empty() => p,
                 Ok(_) => {
@@ -519,7 +522,9 @@ pub async fn run_streaming_with_time_limit(
             // Remember the refused action before the decision consumes the list: the
             // next prompt explains what this unit could have reached instead.
             let refused_action = rejected.last().map(|row| row.action.clone());
-            sink.decision(at.decision(plan, accepted, rejected, ended, None));
+            let mut decision = at.decision(plan, accepted, rejected, ended, None);
+            decision.forced = forced_plan;
+            sink.decision(decision);
             seq += 1;
             // A refusal code is a diagnosis without a prescription. When a move is
             // refused, say which hexes this unit could have reached instead: the

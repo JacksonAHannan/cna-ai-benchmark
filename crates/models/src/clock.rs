@@ -1,9 +1,9 @@
 //! A turn's thinking budget.
 //!
 //! Wall-clock time from the start of the turn, minus time spent waiting on a
-//! live-gate pause, retry backoff, or a connection attempt that failed before
-//! the provider answered. Once the provider is responding, its wait for headers
-//! and stream are charged to the turn.
+//! live-gate pause, retry backoff, or a failed connection attempt. A request
+//! that connects is charged from the moment it starts, so DNS/TCP/TLS setup,
+//! the wait for headers and the stream all count toward the turn.
 
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -24,6 +24,7 @@ struct ClockState {
     paused_at: Option<Instant>,
     paused_total: Duration,
     forced_used: bool,
+    forced_plan: bool,
 }
 
 impl TurnClock {
@@ -35,6 +36,7 @@ impl TurnClock {
                 paused_at: None,
                 paused_total: Duration::ZERO,
                 forced_used: false,
+                forced_plan: false,
             })),
         }
     }
@@ -58,7 +60,7 @@ impl TurnClock {
         matches!(self.remaining(), Some(left) if left.is_zero())
     }
 
-    /// Stop the clock while waiting on a connection or retry backoff.
+    /// Stop the clock while waiting on a live gate, memory recall, or retry backoff.
     pub fn pause(&self) {
         let mut state = self.inner.lock();
         if state.paused_at.is_none() {
@@ -93,6 +95,16 @@ impl TurnClock {
             true
         }
     }
+
+    /// Record that the next plan came from the forced follow-up.
+    pub fn mark_forced_plan(&self) {
+        self.inner.lock().forced_plan = true;
+    }
+
+    /// Consume whether the last plan came from the forced follow-up.
+    pub fn take_forced_plan(&self) -> bool {
+        std::mem::take(&mut self.inner.lock().forced_plan)
+    }
 }
 
 #[cfg(test)]
@@ -122,6 +134,14 @@ mod tests {
         let clock = TurnClock::new(Some(Duration::from_secs(1)));
         assert!(clock.take_forced());
         assert!(!clock.take_forced());
+    }
+
+    #[test]
+    fn a_forced_plan_is_reported_once() {
+        let clock = TurnClock::new(Some(Duration::from_secs(1)));
+        clock.mark_forced_plan();
+        assert!(clock.take_forced_plan());
+        assert!(!clock.take_forced_plan());
     }
 
     #[test]
