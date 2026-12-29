@@ -633,6 +633,7 @@ fn campaign_rules(theatre: &mut Theatre, first: u32, last: u32) -> CampaignRules
         open_theatre: true,
         base: Some(theatre.hex(TRIPOLI_BASE)),
         withdrawals: withdrawals(first, last),
+        ob_splits: Vec::new(),
     }
 }
 

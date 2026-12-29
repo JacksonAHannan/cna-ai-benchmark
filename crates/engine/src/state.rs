@@ -394,6 +394,27 @@ impl GameState {
         self.reinforcements = remaining;
 
         for spec in to_place {
+            let splits: Vec<crate::campaign::ObSplit> = self
+                .rules
+                .ob_splits
+                .iter()
+                .filter(|s| {
+                    s.turn == self.turn && s.side == spec.side && s.child == spec.name
+                })
+                .cloned()
+                .collect();
+            for split in splits {
+                if let Some(parent) = self.units.values_mut().find(|u| {
+                    !u.eliminated() && u.side == split.side && u.name == split.parent
+                }) {
+                    let lost = split.strength.min(parent.max_strength.saturating_sub(1));
+                    parent.max_strength = parent.max_strength.saturating_sub(lost).max(1);
+                    parent.strength = parent.strength.saturating_sub(lost);
+                    parent.raw_off = parent.raw_off.saturating_sub(split.raw_off);
+                    parent.raw_def = parent.raw_def.saturating_sub(split.raw_def);
+                    parent.aa = parent.aa.saturating_sub(split.aa);
+                }
+            }
             let hex = self.arrival_hex(Hex::from_offset(spec.row, spec.col));
             let id = self.next_unit_id;
             self.next_unit_id += 1;
@@ -2239,6 +2260,37 @@ mod tests {
         };
         let expected = crate::charts::monthly_tonnage(next_year, next_month, 3).unwrap_or(0) / 4;
         assert_eq!(state.forecast_axis_convoy(), expected);
+    }
+
+    #[test]
+    fn late_ob_split_reduces_the_parent_when_the_child_lands() {
+        let mut state = GameState::new(crate::Scenario::by_id("campaign").unwrap(), 7);
+        let before = state
+            .units
+            .values()
+            .find(|u| u.name == "6th Australian Division")
+            .expect("6th Australian Division")
+            .max_strength;
+        let child_strength = state
+            .reinforcements
+            .iter()
+            .find(|(t, s)| *t == 9 && s.name == "19th Australian Bde")
+            .map(|(_, s)| s.strength)
+            .expect("19th Australian Bde arrival");
+        state.turn = 9;
+        state.place_reinforcements();
+        let parent = state
+            .units
+            .values()
+            .find(|u| u.name == "6th Australian Division")
+            .expect("parent still exists");
+        let child = state
+            .units
+            .values()
+            .find(|u| u.name == "19th Australian Bde")
+            .expect("child arrived");
+        assert_eq!(parent.max_strength + child.max_strength, before);
+        assert_eq!(parent.max_strength + child_strength, before);
     }
 
     #[test]

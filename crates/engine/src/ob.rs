@@ -177,7 +177,8 @@ pub fn apply_scenario(scenario: &mut crate::Scenario) {
         scenario.rules.withdrawals.sort_by_key(|w| w.turn);
     }
 
-    // Snapshot the active roster for each turn that has a deployment/arrival.
+    // Snapshot the active roster before and after each turn's arrivals.
+    let mut active_before: HashMap<u32, Vec<(crate::Side, String)>> = HashMap::new();
     let mut active_at: HashMap<u32, Vec<(crate::Side, String)>> = HashMap::new();
     active.clear();
     for turn in 1..=max_turn {
@@ -192,6 +193,9 @@ pub fn apply_scenario(scenario: &mut crate::Scenario) {
             }
         }
         let mut arrived = false;
+        if occurrences.iter().any(|o| o.0 == turn) {
+            active_before.insert(turn, active.clone());
+        }
         for (_, side, name) in occurrences.iter().filter(|o| o.0 == turn) {
             active.push((*side, name.clone()));
             arrived = true;
@@ -203,16 +207,32 @@ pub fn apply_scenario(scenario: &mut crate::Scenario) {
 
     let mut resolved: Vec<(crate::Side, crate::unit::Organization, crate::UnitType, Rating)> =
         Vec::new();
+    let mut splits: Vec<crate::campaign::ObSplit> = Vec::new();
     for spec in &mut scenario.units {
         if let Some(r) = resolve_spec(spec, 1, &active_at, &base) {
             resolved.push((spec.side, spec.organization, spec.kind, r));
         }
     }
     for (turn, spec) in &mut scenario.reinforcements {
+        let parent = split_parent_for(&spec.name, spec.side, *turn, &active_before, &base);
         if let Some(r) = resolve_spec(spec, *turn, &active_at, &base) {
             resolved.push((spec.side, spec.organization, spec.kind, r));
+            if let Some(parent) = parent {
+                splits.push(crate::campaign::ObSplit {
+                    turn: *turn,
+                    side: spec.side,
+                    parent,
+                    child: spec.name.clone(),
+                    strength: r.strength,
+                    aa: r.aa,
+                    raw_off: r.raw_off,
+                    raw_def: r.raw_def,
+                });
+            }
         }
     }
+    scenario.rules.ob_splits.extend(splits);
+    scenario.rules.ob_splits.sort_by_key(|s| s.turn);
 
     // Ground fallbacks are placed on the same TOE scale from resolved peers.
     for spec in &mut scenario.units {
@@ -239,6 +259,31 @@ fn selection_key(rows: &[Row]) -> String {
     let mut names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
     names.sort_unstable();
     names.join("\0")
+}
+
+fn split_parent_for(
+    name: &str,
+    side: crate::Side,
+    turn: u32,
+    active_before: &HashMap<u32, Vec<(crate::Side, String)>>,
+    base: &HashMap<String, Vec<Row>>,
+) -> Option<String> {
+    let own = base.get(name)?;
+    let own_names: HashSet<&str> = own.iter().map(|r| r.name.as_str()).collect();
+    let active = active_before.get(&turn)?;
+    active.iter().find_map(|(peer_side, peer_name)| {
+        if *peer_side != side || peer_name == name {
+            return None;
+        }
+        let peer = base.get(peer_name)?;
+        if peer.len() <= own.len() {
+            return None;
+        }
+        let peer_names: HashSet<&str> = peer.iter().map(|r| r.name.as_str()).collect();
+        own_names
+            .is_subset(&peer_names)
+            .then(|| peer_name.clone())
+    })
 }
 
 fn resolve_spec(
@@ -798,6 +843,20 @@ mod tests {
             .find(|u| u.name == "4th Indian Division")
             .expect("4th Indian Division");
         assert_eq!(fourth.strength, formation("4th Indian Division").unwrap().strength);
+        let sixth = campaign
+            .units
+            .iter()
+            .find(|u| u.name == "6th Australian Division")
+            .expect("6th Australian Division");
+        assert_eq!(
+            sixth.strength,
+            formation("6th Australian Division").unwrap().strength
+        );
+        assert!(campaign.rules.ob_splits.iter().any(|s| {
+            s.turn == 9
+                && s.parent == "6th Australian Division"
+                && s.child == "19th Australian Bde"
+        }));
         let ninth = campaign
             .reinforcements
             .iter()
@@ -815,6 +874,15 @@ mod tests {
             .withdrawals
             .iter()
             .any(|w| w.turn == 3 && w.side == crate::Side::Axis && w.name == "21st Panzer Division"));
+        assert_eq!(
+            scenario
+                .units
+                .iter()
+                .find(|u| u.name == "21st Panzer Division")
+                .unwrap()
+                .strength,
+            formation("21st Panzer Division").unwrap().strength
+        );
     }
 
     #[test]
