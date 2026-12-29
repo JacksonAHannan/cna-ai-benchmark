@@ -863,7 +863,82 @@ mod tests {
             .find(|(t, u)| *t == 86 && u.name == "9th Australian Division")
             .map(|(_, u)| u)
             .expect("9th Australian Division arrival");
-        assert!(ninth.strength > 50, "late division keeps its withdrawn brigades: {}", ninth.strength);
+        assert_eq!(
+            ninth.strength,
+            formation("9th Australian Division").unwrap().strength
+        );
+        for id in ["campaign", "graziani", "compass-full"] {
+            let scenario = crate::Scenario::by_id(id).unwrap();
+            let second_nz = scenario
+                .units
+                .iter()
+                .find(|u| u.name == "2nd NZ Division")
+                .unwrap_or_else(|| panic!("{id}: 2nd NZ Division"));
+            assert_eq!(
+                second_nz.strength,
+                formation("2nd NZ Division").unwrap().strength,
+                "{id}: initial NZ division is not shrunken by later brigades"
+            );
+        }
+    }
+
+    #[test]
+    fn equal_selections_never_share_a_turn() {
+        let t = table();
+        for id in scenario_ids() {
+            let scenario = crate::Scenario::by_id(id).expect(id);
+            let mut base: HashMap<String, String> = HashMap::new();
+            for spec in scenario
+                .units
+                .iter()
+                .chain(scenario.reinforcements.iter().map(|(_, s)| s))
+            {
+                if base.contains_key(&spec.name) {
+                    continue;
+                }
+                if let Some(alias) = t.aliases.get(&spec.name) {
+                    if !matches!(alias, Alias::Fallback) {
+                        if let Ok(rows) = t.select(alias) {
+                            base.insert(spec.name.clone(), selection_key(&rows));
+                        }
+                    }
+                }
+            }
+            let mut occurrences: Vec<(u32, crate::Side, String)> = Vec::new();
+            for spec in &scenario.units {
+                occurrences.push((1, spec.side, spec.name.clone()));
+            }
+            for (turn, spec) in &scenario.reinforcements {
+                occurrences.push((*turn, spec.side, spec.name.clone()));
+            }
+            let max_turn = scenario
+                .turn_horizon
+                .max(occurrences.iter().map(|o| o.0).max().unwrap_or(1));
+            let mut active: Vec<(crate::Side, String)> = Vec::new();
+            for turn in 1..=max_turn {
+                for w in scenario.rules.withdrawals.iter().filter(|w| w.turn == turn) {
+                    if let Some(pos) = active
+                        .iter()
+                        .position(|(s, n)| *s == w.side && *n == w.name)
+                    {
+                        active.remove(pos);
+                    }
+                }
+                for (_, side, name) in occurrences.iter().filter(|o| o.0 == turn) {
+                    if let Some(key) = base.get(name) {
+                        if let Some(other) = active.iter().find(|(s, n)| {
+                            *s == *side && n != name && base.get(n) == Some(key)
+                        }) {
+                            panic!(
+                                "{id} turn {turn}: {name} and {} share the same OB selection",
+                                other.1
+                            );
+                        }
+                    }
+                    active.push((*side, name.clone()));
+                }
+            }
+        }
     }
 
     #[test]
