@@ -231,7 +231,7 @@ impl GameState {
 
         let mut depots = Vec::new();
         for &h in &self.map.depots {
-            if let (Some(side), Some((_, name, capacity))) = (
+            if let (Some(side), Some((_, name, _capacity))) = (
                 self.depot_owner(h),
                 self.map.get(h).and_then(|m| m.site.as_ref()).and_then(|s| s.depot()),
             ) {
@@ -239,7 +239,7 @@ impl GameState {
                     hex: h,
                     name: name.to_string(),
                     side,
-                    capacity,
+                    capacity: self.depot_limit(h),
                 });
             }
         }

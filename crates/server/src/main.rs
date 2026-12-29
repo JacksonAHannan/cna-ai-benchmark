@@ -1052,13 +1052,35 @@ fn depots_of_with(map: &Map, owner: impl Fn(Hex) -> Option<Side>) -> Vec<DepotVi
     out
 }
 
+fn depots_of_state(state: &GameState) -> Vec<DepotView> {
+    let mut out = Vec::new();
+    for &h in &state.map.depots {
+        if let (Some(side), Some((_, name, _))) = (
+            state.depot_owner(h),
+            state
+                .map
+                .get(h)
+                .and_then(|m| m.site.as_ref())
+                .and_then(|s| s.depot()),
+        ) {
+            out.push(DepotView {
+                hex: h,
+                name: name.to_string(),
+                side,
+                capacity: state.depot_limit(h),
+            });
+        }
+    }
+    out
+}
+
 fn snapshot(state: &GameState, allied: &str, axis: &str) -> WsMessage {
     WsMessage::Snapshot {
         scenario: state.scenario_name.clone(),
         horizon: state.turn_horizon,
         map: state.map.clone(),
         objectives: state.map.objectives.clone(),
-        depots: depots_of_with(&state.map, |h| state.depot_owner(h)),
+        depots: depots_of_state(state),
         allied: allied.to_string(),
         axis: axis.to_string(),
         turn: state.turn,

@@ -222,9 +222,22 @@ impl Terrain {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Site {
-    Depot { side: Side, name: String, capacity: u32 },
+    Depot {
+        side: Side,
+        name: String,
+        capacity: u32,
+        /// Published §55.3 maximum efficiency; 0 for a plain supply dump.
+        #[serde(default)]
+        max_efficiency: u32,
+    },
     Objective { name: String },
-    DepotObjective { side: Side, name: String, capacity: u32 },
+    DepotObjective {
+        side: Side,
+        name: String,
+        capacity: u32,
+        #[serde(default)]
+        max_efficiency: u32,
+    },
 }
 
 impl Site {
@@ -235,13 +248,24 @@ impl Site {
                 side,
                 name,
                 capacity,
+                ..
             }
             | Site::DepotObjective {
                 side,
                 name,
                 capacity,
+                ..
             } => Some((*side, name.as_str(), *capacity)),
             Site::Objective { .. } => None,
+        }
+    }
+
+    /// The published maximum efficiency of a port, or 0 for a plain dump.
+    pub fn depot_max_efficiency(&self) -> u32 {
+        match self {
+            Site::Depot { max_efficiency, .. }
+            | Site::DepotObjective { max_efficiency, .. } => *max_efficiency,
+            Site::Objective { .. } => 0,
         }
     }
 }
@@ -422,6 +446,31 @@ impl Map {
     }
 
     pub fn add_depot(&mut self, row: i16, col: i16, side: Side, name: &str, capacity: u32) -> Hex {
+        self.add_depot_site(row, col, side, name, capacity, 0)
+    }
+
+    /// A published port: its weekly max supply points and §55.3 efficiency level.
+    pub fn add_port(
+        &mut self,
+        row: i16,
+        col: i16,
+        side: Side,
+        name: &str,
+        capacity: u32,
+        max_efficiency: u32,
+    ) -> Hex {
+        self.add_depot_site(row, col, side, name, capacity, max_efficiency)
+    }
+
+    fn add_depot_site(
+        &mut self,
+        row: i16,
+        col: i16,
+        side: Side,
+        name: &str,
+        capacity: u32,
+        max_efficiency: u32,
+    ) -> Hex {
         let hex = Hex::from_offset(row, col);
         if let Some(h) = self.get_mut(hex) {
             let site = match h.site.take() {
@@ -431,12 +480,14 @@ impl Map {
                         side,
                         name: name.to_string(),
                         capacity,
+                        max_efficiency,
                     }
                 }
                 _ => Site::Depot {
                     side,
                     name: name.to_string(),
                     capacity,
+                    max_efficiency,
                 },
             };
             h.site = Some(site);
@@ -453,16 +504,19 @@ impl Map {
                 Some(Site::Depot {
                     side,
                     capacity,
+                    max_efficiency,
                     ..
                 })
                 | Some(Site::DepotObjective {
                     side,
                     capacity,
+                    max_efficiency,
                     ..
                 }) => Site::DepotObjective {
                     side,
                     name: name.to_string(),
                     capacity,
+                    max_efficiency,
                 },
                 _ => Site::Objective {
                     name: name.to_string(),

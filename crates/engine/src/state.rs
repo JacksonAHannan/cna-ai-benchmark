@@ -46,7 +46,13 @@ pub struct GameState {
     pub(crate) next_unit_id: UnitId,
     /// Hexes revealed by air reconnaissance (persistent strategic picture).
     pub(crate) recon: HashMap<Side, HashSet<Hex>>,
+    /// Port efficiency levels lost (or, for a plain supply dump, capacity
+    /// points lost). A port heals one level per undamaged Operations Stage.
     pub(crate) depot_damage: HashMap<Hex, u32>,
+    /// Ports bombed during the current Operations Stage; they do not heal at
+    /// its end.
+    #[serde(default)]
+    pub(crate) depot_bombed_stage: HashSet<Hex>,
     pub(crate) axis_convoy: u32,
     /// The side each depot currently supplies. The map keeps the starting
     /// owner, so a captured port can be handed back and the scenario stays the
@@ -107,6 +113,8 @@ const FOOT_HAUL_CP: u32 = 16;
 /// Per-side truck points a week, when the scenario does not print its own totals
 /// (§54). Scenarios transcribed from the rulebook carry the printed lorry counts.
 const TRUCK_POOL: [(Side, u32); 2] = [(Side::Allied, 6), (Side::Axis, 4)];
+/// Operations Stages in a Game-Turn of one week.
+const STAGES_PER_WEEK: u32 = 3;
 
 impl GameState {
     pub fn new(scenario: Scenario, seed: u64) -> Self {
@@ -184,6 +192,7 @@ impl GameState {
                 (Side::Axis, HashSet::new()),
             ]),
             depot_damage: HashMap::new(),
+            depot_bombed_stage: HashSet::new(),
             axis_convoy: 0,
             depot_owners,
             depot_stock: HashMap::new(),
@@ -270,6 +279,7 @@ impl GameState {
         }
         self.capture_depots();
         if self.active == self.first_this_turn.other() {
+            self.recover_ports();
             if let Some(outcome) = self.automatic_victory() {
                 self.finish(outcome);
                 return;
@@ -359,7 +369,8 @@ impl GameState {
             .collect()
     }
 
-    fn depot_capacity(&self, hex: Hex) -> u32 {
+    /// A depot's listed maximum weekly capacity, before damage or efficiency.
+    pub fn depot_capacity(&self, hex: Hex) -> u32 {
         self.map
             .get(hex)
             .and_then(|m| m.site.as_ref())
@@ -368,9 +379,63 @@ impl GameState {
             .unwrap_or(0)
     }
 
-    fn depot_limit(&self, hex: Hex) -> u32 {
-        self.depot_capacity(hex)
-            .saturating_sub(self.depot_damage.get(&hex).copied().unwrap_or(0))
+    /// The published maximum efficiency of a port; 0 for a plain supply dump.
+    pub fn depot_max_efficiency(&self, hex: Hex) -> u32 {
+        self.map
+            .get(hex)
+            .and_then(|m| m.site.as_ref())
+            .map(|s| s.depot_max_efficiency())
+            .unwrap_or(0)
+    }
+
+    /// A port's current efficiency level (0 for a non-port depot).
+    pub fn depot_efficiency(&self, hex: Hex) -> u32 {
+        let max = self.depot_max_efficiency(hex);
+        if max == 0 {
+            return max;
+        }
+        let damage = self.depot_damage.get(&hex).copied().unwrap_or(0);
+        max.saturating_sub(damage.min(max))
+    }
+
+    /// Current weekly supply a depot can deliver. Ports scale by current/max
+    /// efficiency (§55.3), rounding each Operations Stage's tonnage upward;
+    /// plain dumps lose capacity points directly.
+    pub fn depot_limit(&self, hex: Hex) -> u32 {
+        let max_cap = self.depot_capacity(hex);
+        let max_eff = self.depot_max_efficiency(hex);
+        let damage = self.depot_damage.get(&hex).copied().unwrap_or(0);
+        if max_eff == 0 {
+            return max_cap.saturating_sub(damage);
+        }
+        let eff = max_eff.saturating_sub(damage.min(max_eff));
+        let per_stage = max_cap / STAGES_PER_WEEK;
+        let current_stage = (per_stage * eff + max_eff - 1) / max_eff;
+        current_stage * STAGES_PER_WEEK
+    }
+
+    /// Bomb damage heals one efficiency level per undamaged Operations Stage
+    /// (§55.3).
+    fn recover_ports(&mut self) {
+        let bombed = std::mem::take(&mut self.depot_bombed_stage);
+        let ports: Vec<Hex> = self
+            .map
+            .depots
+            .iter()
+            .copied()
+            .filter(|&d| self.depot_max_efficiency(d) > 0)
+            .collect();
+        for d in ports {
+            if bombed.contains(&d) {
+                continue;
+            }
+            if let Some(dmg) = self.depot_damage.get_mut(&d) {
+                *dmg = dmg.saturating_sub(1);
+            }
+            if self.depot_damage.get(&d) == Some(&0) {
+                self.depot_damage.remove(&d);
+            }
+        }
     }
 
     /// Map the 1-based Game-Turn to a (year, month), four weeks per month,
@@ -869,6 +934,15 @@ impl GameState {
         for (h, v) in damage {
             out.push_str(&format!("damage={},{}=|{}\n", h.q, h.r, v));
         }
+        let mut bombed: Vec<(i16, i16)> = self
+            .depot_bombed_stage
+            .iter()
+            .map(|h| (h.r, h.q))
+            .collect();
+        bombed.sort_unstable();
+        if !bombed.is_empty() {
+            out.push_str(&format!("port_bombed={bombed:?}\n"));
+        }
 
         let mut trucks: Vec<(&Side, &u32)> = self.trucks.iter().collect();
         trucks.sort_by_key(|(s, _)| format!("{s:?}"));
@@ -976,5 +1050,119 @@ mod tests {
         state.turn = 49; // 6% rate
         state.weekly_attrition();
         assert_eq!(state.units[&id].fuel, 10, "6% of 10 rounds down to zero");
+    }
+
+    fn depot_by_name(state: &GameState, name: &str) -> Hex {
+        state
+            .map
+            .depots
+            .iter()
+            .copied()
+            .find(|&h| {
+                state
+                    .map
+                    .get(h)
+                    .and_then(|m| m.site.as_ref())
+                    .and_then(|s| s.depot())
+                    .map(|(_, n, _)| n == name)
+                    .unwrap_or(false)
+            })
+            .unwrap_or_else(|| panic!("no depot named {name}"))
+    }
+
+    #[test]
+    fn full_map_ports_use_the_published_capacity_and_efficiency() {
+        let scenario = compass_scenario();
+        for (name, capacity, efficiency) in [
+            ("Alexandria", 15_000 * 3, 10),
+            ("Benghazi", 2_500 * 3, 3),
+            ("Tobruk", 1_700 * 3, 5),
+            ("Bardia", 400 * 3, 1),
+            ("Mersa Matruh", 250 * 3, 1),
+            ("Sollum", 250 * 3, 1),
+            ("Derna", 300 * 3, 1),
+        ] {
+            let site = scenario
+                .map
+                .depots
+                .iter()
+                .filter_map(|&h| scenario.map.get(h)?.site.as_ref())
+                .find(|s| s.depot().is_some_and(|(_, n, _)| n == name))
+                .unwrap_or_else(|| panic!("no port named {name}"));
+            let (_, _, got_capacity) = site.depot().unwrap();
+            assert_eq!(got_capacity, capacity, "{name} capacity");
+            assert_eq!(site.depot_max_efficiency(), efficiency, "{name} efficiency");
+        }
+        let cairo = scenario
+            .map
+            .hexes
+            .iter()
+            .find(|m| m.site.as_ref().and_then(|s| s.depot()).is_some_and(|(_, n, _)| n == "Cairo"))
+            .unwrap();
+        assert_eq!(
+            cairo.site.as_ref().unwrap().depot_max_efficiency(),
+            0,
+            "Cairo is a city supply source, not a §55.3 port"
+        );
+
+        let campaign = crate::scenario::campaign_scenario();
+        let base = campaign
+            .map
+            .depots
+            .iter()
+            .filter_map(|&h| campaign.map.get(h)?.site.as_ref())
+            .find(|s| s.depot().is_some_and(|(_, n, _)| n == "Ras el Ali (Tripoli base)"))
+            .unwrap();
+        let (_, _, capacity) = base.depot().unwrap();
+        assert_eq!(capacity, 15_000 * 3);
+        assert_eq!(base.depot_max_efficiency(), 10);
+    }
+
+    #[test]
+    fn port_capacity_scales_with_efficiency_and_recovers_one_level_per_undamaged_stage() {
+        let mut state = GameState::new(compass_scenario(), 7);
+        let tobruk = depot_by_name(&state, "Tobruk");
+        let benghazi = depot_by_name(&state, "Benghazi");
+
+        assert_eq!(state.depot_capacity(tobruk), 5_100);
+        assert_eq!(state.depot_max_efficiency(tobruk), 5);
+        assert_eq!(state.depot_limit(tobruk), 5_100);
+
+        // Tobruk at efficiency 5 -> 3 of 5: 1700 * 3/5 = 1020/stage, x3 stages.
+        state.depot_damage.insert(tobruk, 2);
+        assert_eq!(state.depot_efficiency(tobruk), 3);
+        assert_eq!(state.depot_limit(tobruk), 1_020 * 3);
+
+        // Benghazi at 2 of 3: 2500 * 2/3 rounds up to 1667 per stage.
+        state.depot_damage.insert(benghazi, 1);
+        assert_eq!(state.depot_efficiency(benghazi), 2);
+        assert_eq!(state.depot_limit(benghazi), 1_667 * 3);
+
+        // A stage in which the port was bombed does not heal it.
+        state.depot_bombed_stage.insert(tobruk);
+        state.recover_ports();
+        assert_eq!(state.depot_damage.get(&tobruk), Some(&2));
+        assert!(state.depot_bombed_stage.is_empty());
+
+        // The next undamaged stage heals one level, and a damage of zero is dropped.
+        state.recover_ports();
+        assert_eq!(state.depot_damage.get(&tobruk), Some(&1));
+        state.recover_ports();
+        assert_eq!(state.depot_efficiency(tobruk), 5);
+        assert!(!state.depot_damage.contains_key(&tobruk));
+    }
+
+    #[test]
+    fn a_completed_operations_stage_recovers_port_efficiency() {
+        let mut state = GameState::new(compass_scenario(), 7);
+        let tobruk = depot_by_name(&state, "Tobruk");
+        state.depot_damage.insert(tobruk, 2);
+        state.first_this_turn = Side::Allied;
+        state.active = Side::Allied;
+
+        state.apply(Side::Allied, &crate::action::Action::EndTurn).unwrap();
+        assert_eq!(state.depot_damage.get(&tobruk), Some(&2), "half a stage is not a stage");
+        state.apply(Side::Axis, &crate::action::Action::EndTurn).unwrap();
+        assert_eq!(state.depot_damage.get(&tobruk), Some(&1));
     }
 }

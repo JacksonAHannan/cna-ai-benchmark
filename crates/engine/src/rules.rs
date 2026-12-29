@@ -675,6 +675,7 @@ impl GameState {
                         target,
                         intercepted,
                         supply_hit: 0,
+                        capacity_hit: 0,
                     });
                     return;
                 }
@@ -686,6 +687,7 @@ impl GameState {
                     target,
                     intercepted,
                     supply_hit: 0,
+                    capacity_hit: 0,
                 });
                 return;
             }
@@ -697,14 +699,32 @@ impl GameState {
             .unwrap_or(false);
 
         let mut supply_hit = 0;
+        let mut capacity_hit = 0;
         if target_is_enemy_depot {
             let points = self.units.get(&squadron).map(|u| u.strength as u32).unwrap_or(1);
-            let loss = crate::charts::bomb_supply_loss(points, crate::charts::roll_seq(&mut self.rng));
-            if loss > 0 {
-                let hit = (loss / 10).max(1) as u32;
-                let dmg = self.depot_damage.entry(target).or_insert(0);
-                *dmg += hit;
-                supply_hit = hit;
+            let max_eff = self.depot_max_efficiency(target);
+            if max_eff > 0 {
+                // A port loses efficiency levels from the air-facility/port
+                // capacity damage table (§55.3), never below zero efficiency.
+                let levels = crate::charts::port_damage_levels(
+                    points,
+                    crate::charts::roll_seq(&mut self.rng),
+                );
+                let damage = self.depot_damage.get(&target).copied().unwrap_or(0);
+                let applied = u32::from(levels).min(max_eff.saturating_sub(damage));
+                if applied > 0 {
+                    *self.depot_damage.entry(target).or_insert(0) += applied;
+                    self.depot_bombed_stage.insert(target);
+                    capacity_hit = applied;
+                }
+            } else {
+                let loss = crate::charts::bomb_supply_loss(points, crate::charts::roll_seq(&mut self.rng));
+                if loss > 0 {
+                    let hit = (loss / 10).max(1) as u32;
+                    let dmg = self.depot_damage.entry(target).or_insert(0);
+                    *dmg += hit;
+                    supply_hit = hit;
+                }
             }
         }
 
@@ -714,6 +734,7 @@ impl GameState {
             target,
             intercepted,
             supply_hit,
+            capacity_hit,
         });
     }
 
@@ -845,6 +866,29 @@ mod tests {
         assert_eq!(bomb_supply_loss(500, 40), 40);
         assert_eq!(bomb_supply_loss(500, 63), 50);
         assert_eq!(bomb_supply_loss(500, 66), 75);
+    }
+
+    #[test]
+    fn port_damage_table_matches_published() {
+        use crate::charts::port_damage_levels;
+        // 1–20 bomb points: 1 level only on 63–66.
+        assert_eq!(port_damage_levels(20, 62), 0);
+        assert_eq!(port_damage_levels(20, 63), 1);
+        // 81–120 bomb points: 1 level on 43–66.
+        assert_eq!(port_damage_levels(100, 42), 0);
+        assert_eq!(port_damage_levels(100, 43), 1);
+        // 121–160 bomb points: 1 level on 41–62, 2 on 63–66.
+        assert_eq!(port_damage_levels(150, 62), 1);
+        assert_eq!(port_damage_levels(150, 63), 2);
+        // 161–200 bomb points: 57–60 is a zero band between 1 and 2 levels.
+        assert_eq!(port_damage_levels(180, 32), 1);
+        assert_eq!(port_damage_levels(180, 57), 0);
+        assert_eq!(port_damage_levels(180, 61), 2);
+        // 471+ bomb points: up to 4 levels.
+        assert_eq!(port_damage_levels(500, 11), 1);
+        assert_eq!(port_damage_levels(500, 26), 2);
+        assert_eq!(port_damage_levels(500, 53), 3);
+        assert_eq!(port_damage_levels(500, 62), 4);
     }
 
     #[test]

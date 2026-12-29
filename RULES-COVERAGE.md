@@ -30,7 +30,7 @@ implemented.
 | Truck delivery | faithful | Truck points extend supply delivery beyond trace range (§54), replenished weekly |
 | Air: squadrons, refit, sorties | faithful | Squadron ready/reserve capacities (§35.23), refit table (§38.37), per-turn sorties |
 | Air: air-to-air, scramble, bombing, AA | faithful | TacAir kill table (§45.5), scramble by distance (§40.4), supply-dump bombing table (§41.5), flak bands + destroyed/aborted (§46) |
-| Naval: convoy tonnage + lanes | faithful | Monthly tonnage chart (§56.4–5), 6 lanes, port capacity table (§55.3) |
+| Naval: convoy tonnage + lanes | faithful | Monthly tonnage chart (§56.4–5), 6 lanes, port capacity and efficiency damage/recovery (§55.3) |
 | Rear-area reinforcements on schedule | faithful | Reinforcement schedule is scenario data |
 | Fog-of-war: side intel + detection + air recon | faithful | Per-role *observation partition*; one Agent per side acts for all roles |
 | Team play (5v5) | faithful | Five roles per side (`Role::controls`), role-scoped observations, `run_streaming_team` loop |
@@ -52,12 +52,14 @@ implemented.
 
 - **Morale and AA ratings** are placeholder values (German/Commonwealth high, Italian low; artillery
   carries flak) until the full ~1,800-counter OB is transcribed.
-- **Scenario port capacities** use the published *relative* tonnage scaled to the reduced scenario
-  (Tripoli/Alexandria major, Benghazi/Tobruk/Mersa Matruh minor).
+- **Reduced teaching scenario (`compass`)**: uses hand-picked weekly port capacities; the full-map
+  scenarios use the published §55.3 chart (tons per Operations Stage × 3 stages/week, with
+  efficiency scaling, bomb damage and recovery).
 
 ## Reconstruction log
 
 - **Scenario rosters**: real formation names (e.g. 7th Armoured, Afrika Korps) at reduced counter counts;
   strengths are illustrative, not sourced from CNA's OB.
-- **Reduced-scenario tonnage scale**: port/convey tonnage is scaled ÷500 (Tripoli 15,000 t ≈ 30 supply
-  points) to match the reduced counter count; the full OB will use published tons directly.
+- **Tonnage units**: convoys convert the monthly chart tonnage to weekly supply points (1 point ≈ 1 ton)
+  by dividing by four weeks to a month; there is no ÷500 scale. Full-map port capacities use the
+  published §55.3 per-stage tonnage multiplied by the three Operations Stages in a week.

@@ -98,6 +98,9 @@ pub enum Event {
         target: Hex,
         intercepted: bool,
         supply_hit: u32,
+        /// Port efficiency levels lost (0 for non-port targets).
+        #[serde(default)]
+        capacity_hit: u32,
     },
     AirCombat {
         turn: u32,

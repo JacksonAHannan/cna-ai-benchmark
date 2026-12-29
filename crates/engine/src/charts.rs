@@ -229,6 +229,28 @@ pub fn bomb_supply_loss(points: u32, roll: u8) -> u8 {
     loss_for(BOMB_SUPPLY[bomb_column(points)], roll)
 }
 
+/// Air-facility/port capacity-level damage (§41.2-3, §55.3): efficiency
+/// levels lost by sequential 2d6 roll and bomb points. Columns match
+/// `BOMB_SUPPLY`; bands not listed lose no levels.
+pub const PORT_DAMAGE: [&[(u8, u8, u8)]; 11] = [
+    &[(63, 66, 1)],
+    &[(56, 66, 1)],
+    &[(52, 66, 1)],
+    &[(43, 66, 1)],
+    &[(41, 62, 1), (63, 66, 2)],
+    &[(32, 56, 1), (61, 66, 2)],
+    &[(16, 55, 1), (56, 65, 2), (66, 66, 3)],
+    &[(13, 46, 1), (51, 64, 2), (65, 66, 3)],
+    &[(11, 43, 1), (44, 63, 2), (64, 65, 3), (66, 66, 4)],
+    &[(11, 36, 1), (41, 55, 2), (56, 63, 3), (64, 66, 4)],
+    &[(11, 25, 1), (26, 52, 2), (53, 61, 3), (62, 66, 4)],
+];
+
+/// Efficiency levels a port or air facility loses to `points` bomb points.
+pub fn port_damage_levels(points: u32, roll: u8) -> u8 {
+    loss_for(PORT_DAMAGE[bomb_column(points)], roll)
+}
+
 /// Maximum successful scramble die by target distance in hexes (§40.4).
 /// `None` when the target is beyond scramble range (16+ hexes).
 pub fn scramble_max(distance: i32) -> Option<u8> {
@@ -372,6 +394,14 @@ pub const PORT_CAPACITY: [(&str, u32, u32, u32, u32); 10] = [
     ("Derna", 1, u32::MAX, 1, 300),
     ("All others", 1, u32::MAX, u32::MAX, 100),
 ];
+
+/// The published §55.3 row for a named port.
+pub fn port_capacity(name: &str) -> Option<(&'static str, u32, u32, u32, u32)> {
+    PORT_CAPACITY
+        .iter()
+        .copied()
+        .find(|(port, ..)| port.eq_ignore_ascii_case(name))
+}
 
 /// Monthly capacity-row selection by year 1940–1942, January–December (§56.4).
 /// `None` = no Axis convoy that month.
