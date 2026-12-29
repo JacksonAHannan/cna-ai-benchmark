@@ -146,7 +146,22 @@ pub enum Event {
         side: Side,
         kind: UnitType,
         strength: u8,
+        /// Full TOE at arrival; absent in older records, where it equals strength.
+        #[serde(default)]
+        max_strength: u8,
         hex: Hex,
+    },
+    /// A sub-unit split its OB rows from an already-deployed parent.
+    Detached {
+        turn: u32,
+        parent: UnitId,
+        parent_name: String,
+        child: UnitId,
+        child_name: String,
+        /// Current strength removed from the parent.
+        strength: u8,
+        /// TOE removed from the parent's maximum strength.
+        max_strength: u8,
     },
     /// A formation recalled from the theatre by the high command.
     Withdrawal {

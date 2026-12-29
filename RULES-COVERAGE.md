@@ -58,11 +58,13 @@ implemented.
   close-assault carries raw assault points (`sum(TOE × rating)`), AA is summed flak-capable
   `TOE × AA` (tank/infantry/recce/HQ AA is not used against bombing), and morale is the
   TOE-weighted average of basic morale. Ratings are resolved against counters on the map at that
-  deployment or arrival, honouring withdrawals: a parent keeps troops whose sub-unit only arrives
-  after the parent has been recalled, an active sub-unit's shared rows are removed from its
-  parent, and an identical selection arriving later replaces the earlier counter. The same rule
-  applies to both sides. Combat uses published actual strength `round(raw / 10)` (§3.5), scales
-  raw/AA totals by surviving TOE, and applies losses as TOE percentages (§15.83).
+  deployment or arrival, honouring withdrawals and tracking each OB row to one live counter.
+  A later sub-unit splits its overlapping rows from every parent that still holds them, moving
+  the same fraction of current TOE so it inherits the parent's loss ratio; a parent left at zero
+  is eliminated, and the split is logged with a `Detached` event. A larger parent arriving later
+  excludes rows an active child already holds. The same rule applies to both sides. Combat uses
+  published actual strength `round(raw / 10)` (§3.5), scales raw/AA totals by surviving TOE, and
+  applies losses as TOE percentages (§15.83).
 - Nine counters have no usable published row: `10th Army Infantry`, `22nd Guards Bde`,
   `22nd Guards Brigade`, `32nd Army Tank Bde`, `61st Sirte Division`, `62nd Marmarica Division`,
   `63rd Cirene Division`, `RAF No.202 Group` and `Regia Aeronautica`. Ground counters take a peer

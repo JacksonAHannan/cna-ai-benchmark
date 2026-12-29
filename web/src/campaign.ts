@@ -158,18 +158,17 @@ function phrase(point: TurningPoint): TurningPoint {
 export function buildCampaign(scene: Scene, record: RecordFile): Campaign {
   const story = buildStory(record, scene);
   const units = new Map<number, BroadcastUnit>();
-  const maxStrength = new Map<number, number>();
   for (const unit of scene.units) {
     units.set(unit.id, {
       id: unit.id,
       name: unit.name,
       side: unit.side,
       strength: unit.strength,
+      maxStrength: unit.max_strength ?? unit.strength,
       kind: unit.kind,
       hex: unit.hex,
       supply: 'InSupply',
     });
-    maxStrength.set(unit.id, unit.max_strength ?? unit.strength);
   }
 
   const byWeek = new Map<number, Event[]>();
@@ -191,7 +190,6 @@ export function buildCampaign(scene: Scene, record: RecordFile): Campaign {
     const cut = { Axis: 0, Allied: 0 };
     for (const unit of units.values()) {
       if (unit.eliminated || !unit.hex) continue;
-      if (!maxStrength.has(unit.id)) maxStrength.set(unit.id, unit.strength);
       if (!isCut(unit.supply)) cutSince.delete(unit.id);
       else if (!cutSince.has(unit.id)) cutSince.set(unit.id, week);
       const since = cutSince.get(unit.id) ?? null;
@@ -204,7 +202,7 @@ export function buildCampaign(scene: Scene, record: RecordFile): Campaign {
         kind: unit.kind,
         hex: unit.hex,
         strength: unit.strength,
-        maxStrength: maxStrength.get(unit.id)!,
+        maxStrength: unit.maxStrength ?? unit.strength,
         cutSince: since,
       });
     }

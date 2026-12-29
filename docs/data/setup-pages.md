@@ -93,8 +93,9 @@ this engine, and where they still are not the print:
   rows through `crates/engine/data/ob-aliases.tsv`. Strength is total TOE points; close
   assault carries raw assault points (`sum(TOE × rating)`); AA is summed flak-capable
   `TOE × AA`; morale is the TOE-weighted basic morale. Ratings use the counters actually on
-  the map at that deployment/arrival (honouring withdrawals); shared rows are removed from the
-  larger selection and an identical selection arriving later replaces the earlier counter.
+  the map at that deployment/arrival (honouring withdrawals), tracking each OB row to one live
+  counter: a later sub-unit splits its rows from every parent holding them and inherits the
+  parent's loss ratio, while a later parent excludes rows an active child already holds.
   Ground fallbacks take a peer average of the same side/organization/type so they stay on the TOE
   scale; air groups keep their aircraft counts (see `RULES-COVERAGE.md`). The printed `Sabratha`
   reduction (§61.41) is kept.

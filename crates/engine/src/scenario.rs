@@ -179,7 +179,6 @@ pub fn default_scenario() -> Scenario {
     ];
 
     let reinforcements = vec![
-        (3, UnitSpec::new("5th Light Division", axis, ger, UnitType::Motorized, 4, Organization::Division, 1, 2, 3)),
         (4, UnitSpec::new("2nd Armoured Division", allied, br, UnitType::Armor, 4, Organization::Division, 1, 2, 25)),
         (5, UnitSpec::new("22nd Armoured Brigade", allied, br, UnitType::Armor, 3, Organization::Brigade, 1, 2, 25)),
         (6, UnitSpec::new("Ramcke Brigade", axis, ger, UnitType::Infantry, 3, Organization::Brigade, 1, 2, 3)),
