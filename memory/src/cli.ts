@@ -346,6 +346,19 @@ function describeAction(action: unknown): string {
     const units = Array.isArray(record.units) ? record.units.join(' > ') : '';
     return `supply order ${units || '(none)'}`;
   }
+  if (type === 'truckOrder') {
+    const items = Array.isArray(record.assignments) ? record.assignments : [];
+    const text = items
+      .map((item) => {
+        if (!item || typeof item !== 'object') return '';
+        const a = item as { unit?: number; route?: unknown; points?: number };
+        const target = a.unit != null ? `unit ${a.unit}` : `route ${hex(a.route)}`;
+        return `${target} x${a.points ?? 0}`;
+      })
+      .filter(Boolean)
+      .join(', ');
+    return `truck assignments ${text || '(none)'}`;
+  }
   if (type === 'attack') return `attack unit ${target} with unit ${unit}`;
   if (type === 'airRecon') return `recon ${hex(target)} with squadron ${unit}`;
   if (type === 'bomb') return `bomb ${hex(target)} with squadron ${unit}`;
@@ -366,10 +379,23 @@ function renderEvent(event: EngineEvent): Omit<EventRow, 'seq'> | undefined {
       case 'pasta':
         return `${event.name}: ${event.note}`;
       case 'supply':
-        return `${event.name} is ${event.status}${typeof event.reason === 'string' ? ` (${event.reason})` : ''}${typeof event.demand === 'number' ? `, needed ${event.demand} supply points` : ''}`;
+        return `${event.name} is ${event.status}${event.by_truck ? ' by truck' : ''}${typeof event.reason === 'string' ? ` (${event.reason})` : ''}${typeof event.demand === 'number' ? `, needed ${event.demand} supply points` : ''}`;
       case 'supplyOrder': {
         const units = Array.isArray(event.units) ? event.units : [];
         return `${side ?? 'A side'} set supply order: ${units.length ? units.join(' > ') : 'none'}`;
+      }
+      case 'truckOrder': {
+        const items = Array.isArray(event.assignments) ? event.assignments : [];
+        const text = items
+          .map((item) => {
+            if (!item || typeof item !== 'object') return '';
+            const a = item as { unit?: number; route?: unknown; points?: number };
+            const target = a.unit != null ? `unit ${a.unit}` : `route ${hex(a.route)}`;
+            return `${target} x${a.points ?? 0}`;
+          })
+          .filter(Boolean)
+          .join(', ');
+        return `${side ?? 'A side'} set truck assignments: ${text || 'none'}`;
       }
       case 'supplyCost':
         return `${event.name} lost ${event.water_lost} water and ${event.strength_lost} strength from a supply shortage`;

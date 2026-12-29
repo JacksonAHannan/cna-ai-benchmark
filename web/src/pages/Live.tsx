@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
 import type { SeatUsage, Side, ThoughtPart, Unit } from '../types';
-import { SIDES, heldArea, markedPoints, weekOrders, weekStory, weekUpkeep, whereabouts, worldX, worldY } from '../campaign.ts';
+import { SIDES, describeTruckOrder, heldArea, markedPoints, weekOrders, weekStory, weekUpkeep, whereabouts, worldX, worldY } from '../campaign.ts';
 import type { Campaign, FrameUnit } from '../campaign.ts';
 import { messageOf, sendJson, useLiveGame, useReplay } from '../data.ts';
 import type { GameSource } from '../data.ts';
@@ -37,6 +37,7 @@ const ORDER_ICON: Record<OrderKind, string> = {
   airRecon: 'M2 10Q10 2 18 10Q10 18 2 10ZM10 8V12M8 10H12',
   bomb: 'M10 2V11M6 7L10 11L14 7M3 17H17',
   supplyOrder: 'M3 7H17V17H3ZM3 7L10 3L17 7M7 11H13',
+  truckOrder: 'M2 8H12V14H2ZM12 10H16L18 13V14H12ZM5 17A1.5 1.5 0 1 0 8 17A1.5 1.5 0 1 0 5 17ZM13 17A1.5 1.5 0 1 0 16 17A1.5 1.5 0 1 0 13 17Z',
   pass: 'M7 4V16M13 4V16',
   endTurn: 'M4 10L8 14L16 5',
 };
@@ -766,16 +767,30 @@ function CallPart({ part: { kind, text } }: { part: ThoughtPart }) {
 
 function LogPanel({ campaign, week, onPick, onClose }: { campaign: Campaign; week: number; onPick: (id: number) => void; onClose: () => void }) {
   const orders = weekOrders(campaign, week);
-  const { pasta, evaporation, cut, shortages, convoy } = weekUpkeep(campaign, week);
+  const { pasta, evaporation, cut, shortages, trucked, convoy } = weekUpkeep(campaign, week);
   const units = campaign.frames[Math.min(week, campaign.frames.length - 1)].units;
   const fielded = new Set(units.map((u) => u.id));
   const names = new Map<number, string>();
   for (const u of campaign.scene.units ?? []) names.set(u.id, u.name);
   for (const u of units) names.set(u.id, u.name);
+  const depotNames = new Map<string, string>();
+  for (const d of campaign.scene.depots ?? []) depotNames.set(`${d.hex.q},${d.hex.r}`, d.name);
   const supplyOrder = (side: Side): string => {
     const facts = campaign.story.weeks[Math.min(week - 1, campaign.story.weeks.length - 1)]?.sides[side];
     const order = facts?.supply_order ?? [];
     return order.length ? order.map((id) => names.get(id) ?? `unit ${id}`).join(' → ') : 'none';
+  };
+  const truckOrder = (side: Side): string => {
+    const facts = campaign.story.weeks[Math.min(week - 1, campaign.story.weeks.length - 1)]?.sides[side];
+    const assignments = (facts?.truck_order ?? []).filter(
+      (assignment) => assignment.unit == null || fielded.has(assignment.unit),
+    );
+    if (!assignments.length) return 'none';
+    return describeTruckOrder(
+      assignments,
+      (id) => names.get(id) ?? `unit ${id}`,
+      (route) => depotNames.get(`${route.q},${route.r}`) ?? `route ${route.q},${route.r}`,
+    );
   };
   const upkeep: [string, string][] = [];
   if (pasta.length) upkeep.push([`${plural(pasta.length, 'unit')} drew extra water for pasta`, pasta.join(', ')]);
@@ -796,6 +811,9 @@ function LogPanel({ campaign, week, onPick, onClose }: { campaign: Campaign; wee
         })
         .join('; '),
     ]);
+  }
+  if (trucked.length) {
+    upkeep.push([`${plural(trucked.length, 'unit')} supplied by truck`, trucked.join(', ')]);
   }
   upkeep.push([
     `${units.length - cut.length} of ${plural(units.length, 'unit')} in supply`,
@@ -825,6 +843,8 @@ function LogPanel({ campaign, week, onPick, onClose }: { campaign: Campaign; wee
       })}
       <div className="log-row muted">Next week's Axis supply order: {supplyOrder('Axis')}</div>
       <div className="log-row muted">Next week's Allied supply order: {supplyOrder('Allied')}</div>
+      <div className="log-row muted">Next week's Axis truck order: {truckOrder('Axis')}</div>
+      <div className="log-row muted">Next week's Allied truck order: {truckOrder('Allied')}</div>
       {upkeep.map(([title, text]) => (
         <details key={title} className="log-row muted">
           <summary>{title}</summary>

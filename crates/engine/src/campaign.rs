@@ -379,6 +379,7 @@ impl GameState {
                 });
             }
         }
+        self.prune_truck_assignments();
     }
 
     /// Where an arrival can stand: its entry hex, or the nearest free ground that
@@ -550,7 +551,7 @@ mod tests {
         assert_eq!(retreat_grade(10), Some(Grade::Strategic));
     }
 
-    use crate::action::Action;
+    use crate::action::{Action, TruckAssignment};
     use crate::map::{Map, Terrain};
     use crate::scenario::{Scenario, UnitSpec};
     use crate::side::Nationality;
@@ -573,6 +574,19 @@ mod tests {
                 .collect();
             ids.sort_unstable();
             state.supply_orders.insert(side, ids);
+            let pool = state.truck_pool_for(side);
+            if pool > 0 {
+                if let Some(depot) = state.depots_of(side).into_iter().next() {
+                    state.truck_assignments.insert(
+                        side,
+                        vec![TruckAssignment {
+                            unit: None,
+                            route: Some(depot),
+                            points: pool,
+                        }],
+                    );
+                }
+            }
         }
     }
 

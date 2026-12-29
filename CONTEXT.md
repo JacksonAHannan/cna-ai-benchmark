@@ -41,7 +41,13 @@ must be brought in line with this file.
   supply is recomputed each Supply phase and gates movement rate and attrition.
 - **Supply Order**: a side's standing priority list of unit ids (`Action::SupplyOrder`), highest first.
   It lasts until replaced; unlisted units go short with a reported reason (`noOrder`, `noStock`,
-  `noTrucks`, `outOfReach`). Trucks and depot stock are spent in priority order.
+  `noTrucks`, `outOfReach`). Depot stock is spent in priority order; truck points are spent where
+  the standing **Truck Assignment** directs.
+- **Truck Assignment**: a side's standing allocation of weekly truck points (`Action::TruckOrder`) to
+  formations (unit ids) or depot routes. A truck-delivered unit spends one point from its formation
+  assignment first, then from a route assignment for the depot feeding it. A formation can use at most one
+  point a week; extra points belong on a route. Assigned points cannot exceed the weekly pool, and a unit
+  with no covering assignment goes short with `noTrucks`.
 - **Fuel**: carried by mobile units and depots. Consumed by movement; **Evaporation** reduces it each turn.
 - **Water**: supply abstracted as water; **Italian** infantry carry a higher water demand to reflect the
   *pasta rule*.
@@ -60,7 +66,7 @@ must be brought in line with this file.
 ## Actions & correctness
 
 - **Action**: a structured, JSON-serializable instruction submitted by an Agent. Variants: `Move`,
-  `Attack`, `AirSupport`, `AirRecon`, `SetPlan`, `SupplyOrder`, `Pass`, `EndTurn`.
+  `Attack`, `AirSupport`, `AirRecon`, `SetPlan`, `SupplyOrder`, `TruckOrder`, `Pass`, `EndTurn`.
 - **Legality**: whether an Action passes engine validation. Illegal actions are rejected with an error
   that is fed back to the Agent (bounded retries). Legality rate is benchmark telemetry.
 - **Validation**: the engine is the *sole authority* on game truth. Agents cannot mutate state directly;

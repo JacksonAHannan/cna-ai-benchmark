@@ -1,7 +1,7 @@
 //! Action validation and resolution. The engine is the sole authority: every
 //! action is checked against ground truth *and* the submitting side's fog-of-war.
 
-use crate::action::{Action, ActionError, ActionErrorKind};
+use crate::action::{Action, ActionError, ActionErrorKind, TruckAssignment};
 use crate::events::Event;
 use crate::map::Hex;
 use crate::rng::Rng;
@@ -60,6 +60,7 @@ impl GameState {
                 self.plans.insert(unit, crate::state::Plan { goal, note, turn: self.turn });
             }
             Action::SupplyOrder { units } => self.resolve_supply_order(side, &units),
+            Action::TruckOrder { assignments } => self.resolve_truck_order(side, &assignments),
             Action::Pass => {}
             Action::EndTurn => self.end_side_turn(),
         }
@@ -81,6 +82,7 @@ impl GameState {
             Action::Bomb { squadron, target } => self.validate_bomb(side, *squadron, *target),
             Action::SetPlan { unit, goal, .. } => self.validate_plan(side, *unit, *goal),
             Action::SupplyOrder { units } => self.validate_supply_order(side, units),
+            Action::TruckOrder { assignments } => self.validate_truck_order(side, assignments),
             Action::Pass | Action::EndTurn => Ok(()),
         }
     }
@@ -143,6 +145,116 @@ impl GameState {
             turn: self.turn,
             side,
             units: order,
+        });
+    }
+
+    /// A truck order assigns the side's weekly truck points to formations
+    /// (owned units) or routes (friendly depots). Exactly one target per
+    /// assignment, at least one point, and never more points than the side's
+    /// weekly pool.
+    fn validate_truck_order(
+        &self,
+        side: Side,
+        assignments: &[TruckAssignment],
+    ) -> Result<(), ActionError> {
+        let mut total = 0u32;
+        for assignment in assignments {
+            if assignment.points == 0 {
+                return Err(ActionError::new(
+                    ActionErrorKind::InvalidAssignment,
+                    "a truck assignment must give at least one point",
+                ));
+            }
+            match (assignment.unit, assignment.route) {
+                (Some(unit_id), None) => {
+                    let unit = self.units.get(&unit_id).ok_or_else(|| {
+                        ActionError::new(
+                            ActionErrorKind::UnknownUnit,
+                            format!("unknown unit {unit_id}"),
+                        )
+                    })?;
+                    if unit.side != side {
+                        return Err(ActionError::new(
+                            ActionErrorKind::NotYourUnit,
+                            format!("unit {unit_id} is not your unit"),
+                        ));
+                    }
+                    if unit.eliminated() {
+                        continue;
+                    }
+                    if assignment.points > 1 {
+                        return Err(ActionError::new(
+                            ActionErrorKind::InvalidAssignment,
+                            format!(
+                                "unit {unit_id} can use at most one truck point a week; assign extra points to a depot route"
+                            ),
+                        ));
+                    }
+                }
+                (None, Some(route)) => {
+                    if self.map.get(route).is_none() {
+                        return Err(ActionError::new(
+                            ActionErrorKind::UnknownHex,
+                            format!("route hex({},{}) is off the map", route.q, route.r),
+                        ));
+                    }
+                    if !self.depots_of(side).contains(&route) {
+                        return Err(ActionError::new(
+                            ActionErrorKind::InvalidAssignment,
+                            format!(
+                                "hex({},{}) is not a depot you own",
+                                route.q, route.r
+                            ),
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(ActionError::new(
+                        ActionErrorKind::InvalidAssignment,
+                        "each truck assignment must name exactly one of unit or route",
+                    ));
+                }
+            }
+            total = total.saturating_add(assignment.points);
+        }
+        let pool = self.truck_pool_for(side);
+        if total > pool {
+            return Err(ActionError::new(
+                ActionErrorKind::InvalidAssignment,
+                format!("assigned {total} truck points but the weekly pool is {pool}"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn resolve_truck_order(&mut self, side: Side, assignments: &[TruckAssignment]) {
+        let mut order: Vec<TruckAssignment> = Vec::new();
+        for assignment in assignments {
+            let live = match (assignment.unit, assignment.route) {
+                (Some(unit), None) => self
+                    .units
+                    .get(&unit)
+                    .is_some_and(|u| u.side == side && !u.eliminated()),
+                (None, Some(route)) => self.depots_of(side).contains(&route),
+                _ => false,
+            };
+            if !live {
+                continue;
+            }
+            if let Some(existing) = order
+                .iter_mut()
+                .find(|o| o.unit == assignment.unit && o.route == assignment.route)
+            {
+                existing.points = existing.points.saturating_add(assignment.points);
+            } else {
+                order.push(assignment.clone());
+            }
+        }
+        self.truck_assignments.insert(side, order.clone());
+        self.log.push(Event::TruckOrder {
+            turn: self.turn,
+            side,
+            assignments: order,
         });
     }
 

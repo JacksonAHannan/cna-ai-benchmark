@@ -7,7 +7,10 @@
 
 use crate::adapter::{Agent, ModelError};
 use async_trait::async_trait;
-use cna_engine::{Action, ActionError, Hex, Observation, Terrain, UnitId, UnitType};
+use cna_engine::{
+    Action, ActionError, Hex, Observation, SupplyShortageReason, Terrain, TruckAssignment, UnitId,
+    UnitType,
+};
 use parking_lot::Mutex;
 use std::collections::HashSet;
 
@@ -92,6 +95,86 @@ fn decide(obs: &Observation, failed: &HashSet<(UnitId, Hex)>) -> Action {
         own_ids.sort_unstable();
         if obs.supply.orders != own_ids {
             return Action::SupplyOrder { units: own_ids };
+        }
+        // Keep the existing formation assignments and add any unit the next
+        // supply phase forecasts as short of trucks, up to the weekly pool. The
+        // set, not its order, is compared so movements do not churn the order.
+        let current: Vec<UnitId> = obs
+            .supply
+            .truck_assignments
+            .iter()
+            .filter(|a| a.unit.is_some() && a.route.is_none() && a.points == 1)
+            .filter_map(|a| a.unit)
+            .collect();
+        let all_formation_assignments = obs
+            .supply
+            .truck_assignments
+            .iter()
+            .all(|a| a.unit.is_some() && a.route.is_none() && a.points == 1);
+        let mut wanted: Vec<UnitId> = current.clone();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let mut needed: Vec<UnitId> = obs
+            .supply
+            .shortages_next_week
+            .iter()
+            .filter(|shortage| shortage.reason == SupplyShortageReason::NoTrucks)
+            .map(|shortage| shortage.unit)
+            .collect();
+        needed.sort_unstable();
+        needed.dedup();
+        for id in needed {
+            if !wanted.contains(&id) && wanted.len() < obs.supply.trucks_weekly as usize {
+                wanted.push(id);
+            }
+        }
+        wanted.sort_unstable();
+        let pool = obs.supply.trucks_weekly as usize;
+        if wanted.is_empty() && pool > 0 {
+            // Nothing is forecast short yet: seed the standing order with the
+            // furthest formations once, so the side has a truck assignment in
+            // play without reordering it every time units move.
+            let mut by_distance: Vec<(i32, UnitId)> = own
+                .iter()
+                .filter(|unit| unit.kind != UnitType::Air)
+                .map(|unit| {
+                    let distance = unit
+                        .hex
+                        .map(|hex| {
+                            obs.supply
+                                .depots
+                                .iter()
+                                .map(|depot| hex.distance(depot.hex))
+                                .min()
+                                .unwrap_or(0)
+                        })
+                        .unwrap_or(0);
+                    (-distance, unit.id)
+                })
+                .collect();
+            by_distance.sort_unstable();
+            wanted = by_distance
+                .into_iter()
+                .take(pool)
+                .map(|(_, id)| id)
+                .collect();
+            wanted.sort_unstable();
+        }
+        let current_sorted: Vec<UnitId> = {
+            let mut ids = current;
+            ids.sort_unstable();
+            ids
+        };
+        if !all_formation_assignments || wanted != current_sorted {
+            let assignments = wanted
+                .into_iter()
+                .map(|unit| TruckAssignment {
+                    unit: Some(unit),
+                    route: None,
+                    points: 1,
+                })
+                .collect();
+            return Action::TruckOrder { assignments };
         }
     }
 

@@ -154,12 +154,16 @@ One week is three Operations Stages; initiative is rolled per stage, so a turn m
 YOUR SUPPLY ORDER (STANDING)
 No order, no supply. Each side has one standing supply order: an ordered list of unit ids, highest priority first. Every supply phase feeds the listed units in that order from your depots and trucks; units left out go short (they are not refilled, move at half rate, and suffer weekly attrition). The order lasts until you replace it, so send it when your priority changes and when reinforcements arrive.
 Send {"type":"supplyOrder","units":[3,1,4]} to replace it. A supplyOrder is outside the 3-to-8 action limit: include it alongside your moves and attacks when needed. In 5v5 team play only the CinC agent may send a supplyOrder; other roles' supply orders are refused as NotControlled.
+
+YOUR TRUCK ASSIGNMENTS (STANDING)
+Truck points are not spent automatically. Each supply phase has `trucks_weekly` points; a unit beyond foot haul from a depot (and not on the road/coast network) can only be fed by spending one truck point on it. Send {"type":"truckOrder","assignments":[{"unit":3,"points":1},{"route":{"q":2,"r":14},"points":2}]} to assign points to a formation (a unit id) or to a depot route (any unit drawing by truck from that depot). A truck-delivered unit uses its own formation assignment first, then a route assignment from the depot that feeds it. A formation uses at most one truck point a week; extra points belong on a depot route. The order is standing until replaced; total assigned points cannot exceed `trucks_weekly`; points only cover the targets named, so an unassigned unit that needs a truck goes short with `noTrucks`. A truckOrder is outside the 3-to-8 action limit, and in 5v5 team play only the CinC may send it.
 Check `supply` in the observation before you decide:
 - `supply.orders` is your standing order, highest priority first.
+- `supply.truck_assignments` lists your standing truck assignments (target and points); `supply.trucks_assigned` totals them.
 - `supply.trucks_free` and `supply.trucks_weekly` are truck points left this week and your weekly allowance.
 - `supply.depots` lists your depots with current `stock` and weekly `capacity`.
 - `supply.shortages_this_week` reports units that already went short this week, why (`reason`: `noOrder`, `noStock`, `noTrucks`, `outOfReach`), what they needed (`demand`), and what it cost (`water_lost`, `strength_lost`).
-- `supply.shortages_next_week` forecasts which units will go short in the next supply phase under your current order; change the order now if you do not like the forecast. The opening week deploys with full stocks; from the next supply phase, no order means no supply. Across a month change the Axis forecast assumes the median convoy die, so treat it as an estimate.
+- `supply.shortages_next_week` forecasts which units will go short in the next supply phase under your current orders and truck assignments; change them now if you do not like the forecast. The opening week deploys with full stocks; from the next supply phase, no order means no supply. Across a month change the Axis forecast assumes the median convoy die, so treat it as an estimate.
 
 WHAT YOUR UNITS ARE
 - Movement points (`movement`) are the week's budget; terrain costs vary; a unit that is out of supply moves at half rate and loses strength every week.
@@ -187,18 +191,19 @@ ACTION VARIANTS (hexes are {"q":int,"r":int} axial coordinates)
 - {"type":"move","unit":<unitId>,"to":<hex>}   the destination decides; the engine finds the route.
 - {"type":"plan","unit":<unitId>,"goal":<hex>,"note":"<one line>"}   write down what this unit is doing. Free, never refused for game reasons, and echoed in `plans` every week until you replace it.
 - {"type":"supplyOrder","units":[<unitId>,...]}   replace your standing supply priority order (highest first). Units left out go short next week. Standing until changed; separate from the 3-to-8 action limit.
+- {"type":"truckOrder","assignments":[{"unit":<unitId>,"points":<n>},{"route":<hex>,"points":<n>}]}   replace your standing truck point assignments to formations and depot routes. Total points cannot exceed your weekly pool; unassigned truck deliveries go short with `noTrucks`. Standing until changed; separate from the 3-to-8 action limit.
 - {"type":"attack","attacker":<unitId>,"target":<unitId>,"airSupport":[<airUnitId>,...]}  attacker adjacent (artillery 1-2 hexes); target visible.
 - {"type":"airRecon","squadron":<airUnitId>,"target":<hex>}  reveals enemy units in and around the hex.
 - {"type":"bomb","squadron":<airUnitId>,"target":<hex>}  bombs a depot (disrupts supply) or pins enemies; enemy air within 15 hexes may scramble.
 - {"type":"pass"}
 - {"type":"endTurn"}   end the week when you are finished.
 
-Keep the plan to the actions that matter: 3 to 8, plus a supplyOrder when your priority changes. A longer plan is not a better one, and every action is checked against the rules.
+Keep the plan to the actions that matter: 3 to 8, plus a supplyOrder or truckOrder when your supply orders change. A longer plan is not a better one, and every action is checked against the rules.
 
 READING THE OBSERVATION
 - `theatre` is the map as glyphs, one character per cell: `~` sea, `.` open desert, `^` rough going, `#` mountain or city, `$` a port or depot, `*` an objective nobody holds, `O` an objective you hold, `@` one the enemy holds, `A` your units, `x` enemy units. This is the picture to reason from.
 - `terrain` is the same map at full resolution if you need exact hexes: terrain row = r - terrainOrigin[0], column = q + (r - (r&1))/2 - terrainOrigin[1]. Codes: S sea, . clear, D desert, G rough, M mountain, L salt marsh, B rock, F vegetation, A delta, W swamp, E escarpment, R road, T track, C coast, O oasis, V village, K city.
-- `role_views` partitions your units by staff role. In single-agent play you are the whole staff; in 5v5 play you command only your role's units, and only the CinC may set the supply order.
+- `role_views` partitions your units by staff role. In single-agent play you are the whole staff; in 5v5 play you command only your role's units, and only the CinC may set the supply order or truck order.
 
 IMPORTANT: Your reply must contain the plan as a JSON array of actions so the engine can read it."#;
 
@@ -543,6 +548,83 @@ fn normalize_action(value: &serde_json::Value) -> serde_json::Value {
             }
         }
     }
+    // A truck order carries assignments; accept a list under an alias, or a
+    // single top-level target, and rewrite unit/points/route spellings.
+    if kind.as_deref() == Some("truckOrder") {
+        if !out.contains_key("assignments") {
+            let mut found = false;
+            for key in ["trucks", "truckAssignments", "truck_assignments", "order"] {
+                if let Some(value) = map.get(key) {
+                    let list = match value {
+                        serde_json::Value::Array(items) => items.clone(),
+                        other => vec![other.clone()],
+                    };
+                    out.insert("assignments".to_string(), serde_json::Value::Array(list));
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                let mut single = serde_json::Map::new();
+                for key in ["unit", "route", "depot", "hex", "points"] {
+                    if let Some(value) = out.get(key).cloned() {
+                        single.insert(key.to_string(), value);
+                    }
+                }
+                if ["unit", "route", "depot", "hex"]
+                    .iter()
+                    .any(|key| single.contains_key(*key))
+                {
+                    out.insert(
+                        "assignments".to_string(),
+                        serde_json::Value::Array(vec![serde_json::Value::Object(single)]),
+                    );
+                }
+            }
+        }
+        if let Some(serde_json::Value::Array(items)) =
+            out.get("assignments").filter(|v| v.is_array())
+        {
+            let rewritten: Vec<serde_json::Value> = items
+                .iter()
+                .map(|item| {
+                    let serde_json::Value::Object(fields) = item else {
+                        return item.clone();
+                    };
+                    let mut fields = fields.clone();
+                    if !fields.contains_key("unit") {
+                        for key in ["unitId", "unit_id", "id"] {
+                            if let Some(value) = fields.get(key).cloned() {
+                                fields.insert("unit".to_string(), numeric_value(&value));
+                                break;
+                            }
+                        }
+                    } else if let Some(value) = fields.get("unit").cloned() {
+                        fields.insert("unit".to_string(), numeric_value(&value));
+                    }
+                    if let Some(points) = fields.get("points").cloned() {
+                        fields.insert("points".to_string(), numeric_value(&points));
+                    }
+                    if !fields.contains_key("route") {
+                        for key in ["depot", "hex"] {
+                            if let Some(value) = fields.get(key).cloned() {
+                                fields.insert("route".to_string(), value);
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(route) = fields.get("route").cloned() {
+                        fields.insert("route".to_string(), hex_value(&route));
+                    }
+                    serde_json::Value::Object(fields)
+                })
+                .collect();
+            out.insert(
+                "assignments".to_string(),
+                serde_json::Value::Array(rewritten),
+            );
+        }
+    }
     // A plan names its goal as `goal`, `to` or `target`, and a model that writes
     // "Tobruk" instead of a hex means the objective called Tobruk.
     if matches!(kind.as_deref(), Some("plan") | Some("setPlan")) {
@@ -579,11 +661,25 @@ fn canonical_kind(kind: &str) -> Option<String> {
         // The serde tag is "plan"; the variant is SetPlan.
         "plan" | "setplan" | "intent" | "setobjective" => "plan",
         "supplyorder" | "supplyorders" | "supply" | "supplypriority" => "supplyOrder",
+        "truckorder" | "truckorders" | "truckassignment" | "truckassignments" | "truck"
+        | "trucks" => "truckOrder",
         "pass" | "hold" | "skip" => "pass",
         "endturn" | "end" | "done" | "finishturn" => "endTurn",
         _ => return None,
     };
     Some(canonical.to_string())
+}
+
+/// A number that may have arrived as a numeric string.
+fn numeric_value(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(text) => text
+            .trim()
+            .parse::<i64>()
+            .map(serde_json::Value::from)
+            .unwrap_or_else(|_| value.clone()),
+        _ => value.clone(),
+    }
 }
 
 /// A hex as an object, or as `"q,r"` / `[q, r]`.

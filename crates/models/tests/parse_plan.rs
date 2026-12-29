@@ -164,3 +164,61 @@ fn a_supply_order_parses_with_units_or_a_single_unit_alias() {
     let plan = parse_plan(r#"[{"type":"supply_order","unit":7}]"#).expect("supply order alias");
     assert!(matches!(&plan[0], Action::SupplyOrder { units } if units == &vec![7]));
 }
+
+#[test]
+fn a_truck_order_parses_formations_and_depot_routes() {
+    let plan = parse_plan(
+        r#"[{"type":"truckOrder","assignments":[{"unit":3,"points":1},{"route":"2,14","points":2}]},{"type":"endTurn"}]"#,
+    )
+    .expect("truck order");
+    match &plan[0] {
+        Action::TruckOrder { assignments } => {
+            assert_eq!(assignments.len(), 2);
+            assert_eq!(assignments[0].unit, Some(3));
+            assert_eq!(assignments[0].points, 1);
+            assert_eq!(assignments[1].unit, None);
+            let route = assignments[1].route.expect("route hex");
+            assert_eq!((route.q, route.r), (2, 14));
+            assert_eq!(assignments[1].points, 2);
+        }
+        other => panic!("expected a truck order, got {other:?}"),
+    }
+
+    let alias = parse_plan(
+        r#"[{"type":"truck_assignments","trucks":[{"unit":7,"points":1},{"depot":[2,14],"points":3}]}]"#,
+    )
+    .expect("truck alias");
+    match &alias[0] {
+        Action::TruckOrder { assignments } => {
+            assert_eq!(assignments[0].unit, Some(7));
+            assert_eq!(assignments[1].route.map(|h| (h.q, h.r)), Some((2, 14)));
+            assert_eq!(assignments[1].points, 3);
+        }
+        other => panic!("expected a truck order, got {other:?}"),
+    }
+
+    let loose = parse_plan(
+        r#"[{"type":"trucks","assignments":[{"unitId":"3","points":"1"}]},{"type":"truckOrder","unit":4,"points":1},{"type":"truckOrder","route":"2,14","points":1}]"#,
+    )
+    .expect("loose truck spellings");
+    match &loose[0] {
+        Action::TruckOrder { assignments } => {
+            assert_eq!(assignments[0].unit, Some(3));
+            assert_eq!(assignments[0].points, 1);
+        }
+        other => panic!("expected a truck order, got {other:?}"),
+    }
+    match &loose[1] {
+        Action::TruckOrder { assignments } => {
+            assert_eq!(assignments[0].unit, Some(4));
+            assert_eq!(assignments[0].points, 1);
+        }
+        other => panic!("expected a truck order, got {other:?}"),
+    }
+    match &loose[2] {
+        Action::TruckOrder { assignments } => {
+            assert_eq!(assignments[0].route.map(|h| (h.q, h.r)), Some((2, 14)));
+        }
+        other => panic!("expected a truck order, got {other:?}"),
+    }
+}

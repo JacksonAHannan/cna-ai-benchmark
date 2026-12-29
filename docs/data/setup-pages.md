@@ -105,7 +105,9 @@ this engine, and where they still are not the print:
   radius — the rulebook gives no radius, but its victory clauses do put a number on a
   supply route ("≤ 60 truck CP" for the Commonwealth, "≤ 90" for the Axis), and terrain
   costs are the ones movement already uses. Ground near a depot (16 CP) is fed without
-  spending a lorry; past that, each unit drawing supply costs a truck point.
+  spending a lorry; past that, each unit drawing supply costs a truck point, and those
+  points are spent only through the side's standing `truckOrder` assignments to formations
+  or depot routes; an unassigned truck delivery goes short with `noTrucks`.
 - **Three scenarios are still won on objective count at the horizon**: `compass-full`,
   `desert-fox` and `crusader`. They do not implement §61.8's ladder or §62.8's point
   differential.

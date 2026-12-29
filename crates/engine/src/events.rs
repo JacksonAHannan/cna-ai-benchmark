@@ -1,7 +1,7 @@
 //! The append-only event log — the replay source and the substrate for the live
 //! spectator report.
 
-use crate::action::Action;
+use crate::action::{Action, TruckAssignment};
 use crate::map::Hex;
 use crate::side::Side;
 use crate::unit::{SupplyShortageReason, UnitId, UnitType};
@@ -37,12 +37,21 @@ pub enum Event {
         /// Supplies the unit needed; 0 when supplied.
         #[serde(default, skip_serializing_if = "is_zero")]
         demand: u32,
+        /// Whether this unit's supply was delivered by spending a truck point.
+        #[serde(default, skip_serializing_if = "is_false")]
+        by_truck: bool,
     },
     /// A side replaced its standing supply priority order.
     SupplyOrder {
         turn: u32,
         side: Side,
         units: Vec<UnitId>,
+    },
+    /// A side replaced its standing truck assignments.
+    TruckOrder {
+        turn: u32,
+        side: Side,
+        assignments: Vec<TruckAssignment>,
     },
     /// What a week without supply cost one unit.
     SupplyCost {
@@ -176,6 +185,10 @@ pub enum Event {
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

@@ -5,6 +5,19 @@ use crate::map::Hex;
 use crate::unit::UnitId;
 use serde::{Deserialize, Serialize};
 
+/// One standing allocation of truck points. A target is either a formation
+/// (`unit`) or a depot route (`route`, named by the depot hex whose route the
+/// points supply); exactly one of the two is set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TruckAssignment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<UnitId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<Hex>,
+    pub points: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Action {
@@ -39,6 +52,14 @@ pub enum Action {
     SupplyOrder {
         units: Vec<UnitId>,
     },
+    /// Replace the side's standing truck assignments. Each truck-delivered unit
+    /// spends one point from an assignment covering it: its own formation
+    /// assignment first, then a route assignment for the depot it draws from.
+    /// Assignments last until replaced and cannot exceed the weekly truck pool.
+    #[serde(rename = "truckOrder")]
+    TruckOrder {
+        assignments: Vec<TruckAssignment>,
+    },
     Pass,
     EndTurn,
 }
@@ -71,6 +92,9 @@ pub enum ActionErrorKind {
     Engaged,
     /// No legal move exists: boxed in by units, terrain, or the movement budget.
     Blocked,
+    /// A truck assignment named no target, both targets, zero points, a route
+    /// that is not an owned depot, or more points than the weekly pool.
+    InvalidAssignment,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -143,6 +167,31 @@ mod tests {
         let out = serde_json::to_value(&action).unwrap();
         assert_eq!(out["type"], "supplyOrder");
         assert_eq!(out["units"], serde_json::json!([3, 1, 2]));
+    }
+
+    #[test]
+    fn truck_order_roundtrip() {
+        let action: Action = serde_json::from_str(
+            r#"{"type":"truckOrder","assignments":[{"unit":3,"points":1},{"route":{"q":2,"r":14},"points":2}]}"#,
+        )
+        .expect("deserialize");
+        match &action {
+            Action::TruckOrder { assignments } => {
+                assert_eq!(assignments.len(), 2);
+                assert_eq!(assignments[0].unit, Some(3));
+                assert_eq!(assignments[0].route, None);
+                assert_eq!(assignments[0].points, 1);
+                assert_eq!(assignments[1].unit, None);
+                assert_eq!(assignments[1].route, Some(Hex { q: 2, r: 14 }));
+                assert_eq!(assignments[1].points, 2);
+            }
+            _ => panic!("expected TruckOrder, got {action:?}"),
+        }
+        let out = serde_json::to_value(&action).unwrap();
+        assert_eq!(out["type"], "truckOrder");
+        assert_eq!(out["assignments"][0]["unit"], 3);
+        assert!(out["assignments"][0].get("route").is_none());
+        assert_eq!(out["assignments"][1]["points"], 2);
     }
 
     #[test]

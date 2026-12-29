@@ -23,6 +23,12 @@ export interface Hex {
   r: number;
 }
 
+export interface TruckAssignment {
+  unit?: number;
+  route?: Hex;
+  points: number;
+}
+
 export type Site =
   | { kind: 'depot'; side: Side; name: string; capacity: number }
   | { kind: 'objective'; name: string }
@@ -103,6 +109,8 @@ export interface Event {
   tons?: number;
   status?: string;
   demand?: number;
+  by_truck?: boolean;
+  assignments?: TruckAssignment[];
   water_lost?: number;
   strength_lost?: number;
   units?: number[];

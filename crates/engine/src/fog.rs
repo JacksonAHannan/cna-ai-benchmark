@@ -63,6 +63,12 @@ pub struct SupplyView {
     /// Standing priority order, highest priority first. Units not listed get
     /// no supply next week.
     pub orders: Vec<UnitId>,
+    /// Standing truck point assignments: formations and depot routes, with the
+    /// points each is allowed in a supply phase.
+    pub truck_assignments: Vec<TruckAssignmentView>,
+    /// Total points tied up by the standing truck assignments.
+    pub trucks_assigned: u32,
+    /// Points left in this week's pool after the supply phase.
     pub trucks_free: u32,
     pub trucks_weekly: u32,
     pub depots: Vec<DepotStockView>,
@@ -81,6 +87,19 @@ pub struct DepotStockView {
     pub name: String,
     pub stock: u32,
     pub capacity: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TruckAssignmentView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<UnitId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<Hex>,
+    /// The depot's name when the assignment names a route, so the model does
+    /// not have to decode the hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_name: Option<String>,
+    pub points: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -223,6 +242,19 @@ pub struct UnitOptions {
     pub options: Vec<MoveOption>,
 }
 
+/// Whether a recent event belongs in this side's observation. Supply and
+/// standing-order events name the side's own units or depots, so the other
+/// side must not read them through the observation history.
+fn event_visible_to(event: &Event, viewer: Side) -> bool {
+    match event {
+        Event::Supply { side, .. }
+        | Event::SupplyOrder { side, .. }
+        | Event::TruckOrder { side, .. }
+        | Event::SupplyCost { side, .. } => *side == viewer,
+        _ => true,
+    }
+}
+
 impl GameState {
     /// Compute a terrain grid window around the side's units plus its top-left
     /// origin in offset (row, col) coordinates, so observations send only the
@@ -303,15 +335,16 @@ impl GameState {
             }
         }
 
-        let recent_events = self
+        let mut recent_events: Vec<Event> = self
             .log
             .events
             .iter()
             .rev()
+            .filter(|event| event_visible_to(event, side))
             .take(12)
             .cloned()
-            .rev()
             .collect();
+        recent_events.reverse();
 
         let mut cinc = Vec::new();
         let mut air = Vec::new();
@@ -426,8 +459,38 @@ impl GameState {
                 })
             })
             .collect();
+        let truck_assignments: Vec<TruckAssignmentView> = self
+            .truck_assignments(side)
+            .iter()
+            .filter(|assignment| match (assignment.unit, assignment.route) {
+                (Some(id), None) => self
+                    .units
+                    .get(&id)
+                    .is_some_and(|u| u.side == side && !u.eliminated()),
+                (None, Some(route)) => self.depots_of(side).contains(&route),
+                _ => false,
+            })
+            .map(|assignment| {
+                let route_name = assignment.route.and_then(|hex| {
+                    self.map
+                        .get(hex)
+                        .and_then(|m| m.site.as_ref())
+                        .and_then(|s| s.depot())
+                        .map(|(_, name, _)| name.to_string())
+                });
+                TruckAssignmentView {
+                    unit: assignment.unit,
+                    route: assignment.route,
+                    route_name,
+                    points: assignment.points,
+                }
+            })
+            .collect();
+        let trucks_assigned = truck_assignments.iter().map(|a| a.points).sum();
         SupplyView {
             orders,
+            truck_assignments,
+            trucks_assigned,
             trucks_free: self.trucks.get(&side).copied().unwrap_or(0),
             trucks_weekly: self.truck_pool_for(side),
             depots,

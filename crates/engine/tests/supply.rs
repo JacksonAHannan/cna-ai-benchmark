@@ -8,7 +8,7 @@ use cna_engine::unit::SupplyStatus;
 use cna_engine::scenario::compass_scenario;
 use cna_engine::side::Side;
 use cna_engine::state::GameState;
-use cna_engine::{ActionErrorKind, SupplyShortageReason};
+use cna_engine::{ActionErrorKind, SupplyShortageReason, TruckAssignment};
 
 fn supply_counts(obs: &Observation) -> (usize, usize) {
     let mut fed = 0;
@@ -214,4 +214,81 @@ fn a_supply_order_drops_eliminated_own_units() {
         )
         .expect("a dead own unit is dropped, not a refusal");
     assert_eq!(state.observation(Side::Allied).supply.orders, vec![live]);
+}
+
+#[test]
+fn truck_order_is_standing_and_checked_against_the_pool() {
+    let mut state = GameState::new(compass_scenario(), 3);
+    let side = Side::Allied;
+    state.active = side;
+    let own = state
+        .units
+        .values()
+        .filter(|u| u.side == side && !u.eliminated())
+        .map(|u| u.id)
+        .min()
+        .unwrap();
+    let enemy = state
+        .units
+        .values()
+        .find(|u| u.side == Side::Axis)
+        .unwrap()
+        .id;
+    state
+        .apply(
+            side,
+            &Action::TruckOrder {
+                assignments: vec![TruckAssignment {
+                    unit: Some(own),
+                    route: None,
+                    points: 1,
+                }],
+            },
+        )
+        .expect("an own formation assignment is legal");
+    let obs = state.observation(side);
+    assert_eq!(obs.supply.truck_assignments.len(), 1);
+    assert_eq!(obs.supply.truck_assignments[0].unit, Some(own));
+    assert_eq!(obs.supply.truck_assignments[0].points, 1);
+    assert_eq!(obs.supply.trucks_assigned, 1);
+
+    let error = state
+        .apply(
+            side,
+            &Action::TruckOrder {
+                assignments: vec![TruckAssignment {
+                    unit: Some(enemy),
+                    route: None,
+                    points: 1,
+                }],
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ActionErrorKind::NotYourUnit);
+
+    let error = state
+        .apply(
+            side,
+            &Action::TruckOrder {
+                assignments: vec![TruckAssignment {
+                    unit: Some(own),
+                    route: None,
+                    points: obs.supply.trucks_weekly + 1,
+                }],
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ActionErrorKind::InvalidAssignment);
+
+    while state.turn == 1 {
+        let active = state.active;
+        state.apply(active, &Action::EndTurn).unwrap();
+    }
+    let obs = state.observation(side);
+    assert_eq!(
+        obs.supply.truck_assignments.len(),
+        1,
+        "the standing truck order survived the week"
+    );
+    assert_eq!(obs.supply.truck_assignments[0].unit, Some(own));
 }
