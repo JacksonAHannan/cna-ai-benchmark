@@ -351,14 +351,15 @@ fn compass_base(mut theatre: Theatre) -> (Theatre, Vec<UnitSpec>) {
     let cw = Nationality::Commonwealth;
     let ita = Nationality::Italian;
 
-    // Ports (depots); capacity = weekly supply points, 1 point ≈ 1 ton.
-    theatre.port('A', 48, 27, axis, "Benghazi", 500);
-    theatre.port('B', 59, 25, axis, "Derna", 100);
-    theatre.port('C', 48, 7, axis, "Tobruk", 300);
-    theatre.port('C', 43, 21, axis, "Bardia", 100);
-    theatre.port('C', 40, 21, axis, "Sollum", 100);
-    theatre.port('D', 37, 14, allied, "Mersa Matruh", 100);
-    theatre.port('E', 36, 13, allied, "Alexandria", 3000);
+    // Ports use the published §55.3 capacity/efficiency; Cairo is a city supply
+    // source, not a port.
+    theatre.published_port('A', 48, 27, axis, "Benghazi");
+    theatre.published_port('B', 59, 25, axis, "Derna");
+    theatre.published_port('C', 48, 7, axis, "Tobruk");
+    theatre.published_port('C', 43, 21, axis, "Bardia");
+    theatre.published_port('C', 40, 21, axis, "Sollum");
+    theatre.published_port('D', 37, 14, allied, "Mersa Matruh");
+    theatre.published_port('E', 36, 13, allied, "Alexandria");
     // §60: "Unlimited supplies in Cairo/Alexandria as per the rules".
     theatre.port('E', 17, 30, allied, "Cairo", 3000);
 
@@ -514,6 +515,22 @@ impl Theatre {
     fn port(&mut self, sheet: char, cc: i16, rr: i16, side: Side, name: &str, capacity: u32) {
         let (row, col) = self.at(sheet, cc, rr);
         self.map.add_depot(row, col, side, name, capacity);
+    }
+
+    /// A port with its published §55.3 capacity and maximum efficiency. The
+    /// chart's tonnage is per Operations Stage; the engine stocks depots once a
+    /// week, so three stages make the weekly capacity.
+    fn published_port(&mut self, sheet: char, cc: i16, rr: i16, side: Side, name: &str) {
+        let chart_name = match name {
+            // The off-map Tripoli holding box is represented by Ras el Ali.
+            "Ras el Ali (Tripoli base)" => "Tripoli",
+            _ => name,
+        };
+        let (_, efficiency, _, _, tons) = crate::charts::port_capacity(chart_name)
+            .unwrap_or_else(|| panic!("{name} has no §55.3 port-capacity entry"));
+        let (row, col) = self.at(sheet, cc, rr);
+        self.map
+            .add_port(row, col, side, name, tons * 3, efficiency);
     }
 
     fn objective(&mut self, sheet: char, cc: i16, rr: i16, name: &str) {
@@ -723,17 +740,17 @@ struct DesertFox {
 }
 
 fn desert_fox_base(mut theatre: Theatre) -> DesertFox {
-    theatre.port('A', 48, 27, Side::Allied, "Benghazi", 500);
-    theatre.port('B', 59, 25, Side::Allied, "Derna", 100);
-    theatre.port('C', 48, 7, Side::Allied, "Tobruk", 300);
-    theatre.port('C', 43, 21, Side::Allied, "Bardia", 100);
-    theatre.port('C', 40, 21, Side::Allied, "Sollum", 100);
-    theatre.port('D', 37, 14, Side::Allied, "Mersa Matruh", 100);
-    theatre.port('E', 36, 13, Side::Allied, "Alexandria", 3000);
+    theatre.published_port('A', 48, 27, Side::Allied, "Benghazi");
+    theatre.published_port('B', 59, 25, Side::Allied, "Derna");
+    theatre.published_port('C', 48, 7, Side::Allied, "Tobruk");
+    theatre.published_port('C', 43, 21, Side::Allied, "Bardia");
+    theatre.published_port('C', 40, 21, Side::Allied, "Sollum");
+    theatre.published_port('D', 37, 14, Side::Allied, "Mersa Matruh");
+    theatre.published_port('E', 36, 13, Side::Allied, "Alexandria");
     // §61.44: the Axis dumps "may be placed at any hex between El Agheila and
     // Nofilia", and their base is the Tripoli holding box, which is off the map
     // — so the base becomes the nearest on-map port, Ras el Ali.
-    theatre.port('A', 20, 10, Side::Axis, "Ras el Ali (Tripoli base)", 100);
+    theatre.published_port('A', 20, 10, Side::Axis, "Ras el Ali (Tripoli base)");
     for (sheet, cc, rr) in [('A', 18, 16), ('A', 21, 10), ('A', 27, 3)] {
         theatre.port(sheet, cc, rr, Side::Axis, "Axis dump", 100);
     }
@@ -845,13 +862,13 @@ fn desert_fox_base(mut theatre: Theatre) -> DesertFox {
 /// 1942. Every Commonwealth deployment is printed "within 1 hex of" its hex.
 pub fn crusader_scenario() -> Scenario {
     let mut theatre = Theatre::opened();
-    theatre.port('A', 48, 27, Side::Axis, "Benghazi", 500);
-    theatre.port('B', 59, 25, Side::Axis, "Derna", 100);
-    theatre.port('C', 48, 7, Side::Allied, "Tobruk", 300);
-    theatre.port('C', 43, 21, Side::Axis, "Bardia", 100);
-    theatre.port('C', 40, 21, Side::Axis, "Sollum", 100);
-    theatre.port('D', 37, 14, Side::Allied, "Mersa Matruh", 100);
-    theatre.port('E', 36, 13, Side::Allied, "Alexandria", 3000);
+    theatre.published_port('A', 48, 27, Side::Axis, "Benghazi");
+    theatre.published_port('B', 59, 25, Side::Axis, "Derna");
+    theatre.published_port('C', 48, 7, Side::Allied, "Tobruk");
+    theatre.published_port('C', 43, 21, Side::Axis, "Bardia");
+    theatre.published_port('C', 40, 21, Side::Axis, "Sollum");
+    theatre.published_port('D', 37, 14, Side::Allied, "Mersa Matruh");
+    theatre.published_port('E', 36, 13, Side::Allied, "Alexandria");
     // §62.35 Commonwealth dumps, at the printed places; §62.45 Axis dumps.
     theatre.port('C', 41, 31, Side::Allied, "Sidi Barrani dump", 500);
     theatre.port('C', 10, 14, Side::Allied, "Giarabub dump", 200);
@@ -1010,13 +1027,13 @@ pub fn el_alamein_scenario() -> Scenario {
 
 /// §63's ports, formations and lorries, shared by every scenario of the group.
 fn alamein_base(mut theatre: Theatre) -> (Theatre, Vec<UnitSpec>, Vec<(Side, u32)>) {
-    theatre.port('A', 48, 27, Side::Axis, "Benghazi", 500);
-    theatre.port('B', 59, 25, Side::Axis, "Derna", 100);
-    theatre.port('C', 48, 7, Side::Axis, "Tobruk", 300);
-    theatre.port('C', 43, 21, Side::Axis, "Bardia", 100);
-    theatre.port('C', 40, 21, Side::Axis, "Sollum", 100);
-    theatre.port('D', 37, 14, Side::Axis, "Mersa Matruh", 100);
-    theatre.port('E', 36, 13, Side::Allied, "Alexandria", 3000);
+    theatre.published_port('A', 48, 27, Side::Axis, "Benghazi");
+    theatre.published_port('B', 59, 25, Side::Axis, "Derna");
+    theatre.published_port('C', 48, 7, Side::Axis, "Tobruk");
+    theatre.published_port('C', 43, 21, Side::Axis, "Bardia");
+    theatre.published_port('C', 40, 21, Side::Axis, "Sollum");
+    theatre.published_port('D', 37, 14, Side::Axis, "Mersa Matruh");
+    theatre.published_port('E', 36, 13, Side::Allied, "Alexandria");
     // §63.35: "One dump each must be placed at el Alamein, E2805, and E2403";
     // §63.45 gives the Axis dumps by name and leaves the rest to the player, so
     // the free ones sit behind the Axis line, not on it.

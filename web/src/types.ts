@@ -110,6 +110,7 @@ export interface Event {
   strength?: number;
   intercepted?: boolean;
   supply_hit?: number;
+  capacity_hit?: number;
   attacker_losses?: number;
   defender_losses?: number;
   turn_horizon?: number;

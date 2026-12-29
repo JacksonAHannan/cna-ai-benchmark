@@ -423,7 +423,7 @@ fn september_1940() -> (Theatre, Vec<UnitSpec>, Vec<(Side, u32)>) {
     let (mut theatre, mut units) = compass_base(Theatre::opened());
     // Everything the Axis is sent lands at Tripoli, which is off this map.
     let (sheet, cc, rr) = TRIPOLI_BASE;
-    theatre.port(sheet, cc, rr, Side::Axis, "Ras el Ali (Tripoli base)", 100);
+    theatre.published_port(sheet, cc, rr, Side::Axis, "Ras el Ali (Tripoli base)");
     // §60.34 prints a dump at C0716, which is what feeds Giarabub.
     theatre.port('C', 7, 16, Side::Axis, "Giarabub dump", 100);
     // The other half of the Libyan Tank Command, the desert posts, the Tripoli
@@ -717,7 +717,7 @@ pub fn long_retreat_scenario() -> Scenario {
     // Somewhere to fall back on: without the Tripoli base nothing west of
     // Benghazi could be held in supply, and §63.92 scores two places there.
     let (sheet, cc, rr) = TRIPOLI_BASE;
-    theatre.port(sheet, cc, rr, Side::Axis, "Ras el Ali (Tripoli base)", 100);
+    theatre.published_port(sheet, cc, rr, Side::Axis, "Ras el Ali (Tripoli base)");
     let mut places = Vec::new();
     for (name, printed, points) in [
         ("Mersa Matruh", MATRUH, 1),
