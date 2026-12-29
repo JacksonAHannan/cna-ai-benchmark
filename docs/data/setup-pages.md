@@ -65,9 +65,10 @@ scenarios. There is no Gazala: the rulebook prints no such scenario.
 
 1. The deployment read off the image: name, hex (`sheet cc rr`), and the counters
    assigned to it (the parenthesised `Assg:`/`Less:`/`Att:` clauses).
-2. Strength and organisation from the counter roster (`docs/data/ob-map.md`,
-   `ob-sample*.md`), rounded the way `compass_scenario` does: division 7–8, brigade
-   4–5.
+2. Strength, morale, AA and close-assault ratings from the counter roster
+   (`docs/data/ob-map.md`, `ob-sample*.md`), aggregated onto one engine counter per
+   formation by `crates/engine/src/ob.rs`; strengths are published TOE points, not the
+   old 1–10 placeholder bands.
 3. Objectives: the group's victory condition (§61.8, §62.8, §63.9) names the hexes
    that decide it, so the objective list is the condition, not a guess.
 4. `scripts/scenario-balance.sh --strict` before it goes into a series.
@@ -88,10 +89,13 @@ this engine, and where they still are not the print:
   `90th Light Div (… Ergo, the counter consists of the HQ and the 613th Flak Bn)` are
   their brigades' HQs, and their brigades are already on the map at their own hexes.
   Counting both double-books the same troops.
-- **Strength is a placeholder on `compass_scenario`'s bands** — division 7–8, brigade
-  4–5, independent regiment 2–3, the bottom of each band for Italian infantry, and the
-  printed reduction for `Sabratha`. The authoritative per-counter TOE points are in the
-  OA sheets (`ob-sample*.md`), and nothing yet derives strength from them.
+- **Published ratings replace the placeholder bands.** Each scenario counter maps to OB
+  rows through `crates/engine/data/ob-aliases.tsv`. Strength is total TOE points; close
+  assault is raw assault points ÷ TOE; AA is summed `TOE × AA`; morale is the
+  TOE-weighted basic morale; rows also selected by a separately fielded sub-unit in the same
+  scenario are removed from the larger selection so the troops are not counted twice.
+  Unresolved or air counters keep their type placeholders (see `RULES-COVERAGE.md`). The printed
+  `Sabratha` reduction (§61.41) is kept.
 - **The Tripoli holding box is off the map.** In `desert-fox` the divisions printed as
   being in Tripoli (Trento, Sabratha, XXI Corps Arty) stand at the western map edge, and
   their supply is the nearest on-map port, Ras el Ali.

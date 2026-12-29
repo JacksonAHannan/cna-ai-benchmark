@@ -587,6 +587,7 @@ pub fn graziani_scenario() -> Scenario {
         trucks,
         rules,
     }
+    .rated()
 }
 
 /// §64.73's table, and the marks that show it on the map.
@@ -652,6 +653,7 @@ pub fn campaign_scenario() -> Scenario {
         trucks,
         rules,
     }
+    .rated()
 }
 
 /// §64's shorter campaign: from Rommel's arrival (GT26) to GT111, on §61's
@@ -682,6 +684,7 @@ pub fn campaign_rommel_scenario() -> Scenario {
         trucks,
         rules,
     }
+    .rated()
 }
 
 /// §63.91 The Last Chance: one week, GT102, to break through to Alexandria.
@@ -708,6 +711,7 @@ pub fn last_chance_scenario() -> Scenario {
         trucks,
         rules,
     }
+    .rated()
 }
 
 /// §63.92 The Long Retreat: GT102 to GT111. The Axis cannot win the battle, only
@@ -757,4 +761,5 @@ pub fn long_retreat_scenario() -> Scenario {
         trucks,
         rules,
     }
+    .rated()
 }

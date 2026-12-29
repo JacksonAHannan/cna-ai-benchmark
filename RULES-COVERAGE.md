@@ -49,18 +49,31 @@ implemented.
 | Per-role *agents* (5v5 Elo) | partial (role partition + team loop + `--teams` done; per-role Elo round-robin config pending) |
 | Client-side WASM engine for interactive replay | pending (Phase 1 = server-authoritative spectator) |
 
-## Placeholders (not yet sourced from the OB)
+## Order-of-battle ratings
 
-- **Morale and AA ratings** are placeholder values (German/Commonwealth high, Italian low; artillery
-  carries flak) until the full ~1,800-counter OB is transcribed.
+- **Strength, morale, anti-aircraft and close-assault ratings** for every scenario counter with a
+  published roster row come from the order of battle (`docs/data/ob-sample*.md`) through
+  `crates/engine/src/ob.rs` and `crates/engine/data/ob-aliases.tsv`. One engine counter covers a
+  formation, so its ratings are aggregated over the selected OB rows: strength is total TOE points,
+  close-assault ratings are raw assault points ÷ TOE, AA is summed `TOE × AA`, and morale is the
+  TOE-weighted average of basic morale. When a scenario fields a parent and a separately named
+  sub-unit whose OB selection shares rows, those shared rows are removed from the larger
+  selection so the troops are not counted twice. The same rule applies to both sides, and the
+  combat model uses published actual strength `round(raw / 10)` (§3.5) with losses converted back
+  to TOE points (§15.83).
+- Nine counters have no usable published row (headquarters/garrison abstractions and air groups) and
+  keep the old type placeholders: `10th Army Infantry`, `22nd Guards Bde`, `22nd Guards Brigade`,
+  `32nd Army Tank Bde`, `61st Sirte Division`, `62nd Marmarica Division`, `63rd Cirene Division`,
+  `RAF No.202 Group` and `Regia Aeronautica`.
 - **Reduced teaching scenario (`compass`)**: uses hand-picked weekly port capacities; the full-map
   scenarios use the published §55.3 chart (tons per Operations Stage × 3 stages/week, with
   efficiency scaling, bomb damage and recovery).
 
 ## Reconstruction log
 
-- **Scenario rosters**: real formation names (e.g. 7th Armoured, Afrika Korps) at reduced counter counts;
-  strengths are illustrative, not sourced from CNA's OB.
+- **Scenario rosters**: real formation names (e.g. 7th Armoured, Afrika Korps) at reduced counter
+  counts; published OB ratings are aggregated onto one counter per formation, while the nine
+  unresolved/air names above keep type placeholders.
 - **Tonnage units**: convoys convert the monthly chart tonnage to weekly supply points (1 point ≈ 1 ton)
   by dividing by four weeks to a month; there is no ÷500 scale. Full-map port capacities use the
   published §55.3 per-stage tonnage multiplied by the three Operations Stages in a week.

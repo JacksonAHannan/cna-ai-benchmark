@@ -197,7 +197,7 @@ impl GameState {
         let mut next_id: UnitId = 1;
         for spec in &scenario.units {
             let hex = Hex::from_offset(spec.row, spec.col);
-            let unit = Unit::new(
+            let unit = Unit::rated(
                 next_id,
                 &spec.name,
                 spec.side,
@@ -206,6 +206,9 @@ impl GameState {
                 spec.strength,
                 spec.organization,
                 spec.morale,
+                spec.aa,
+                spec.assault_off,
+                spec.assault_def,
                 hex,
             );
             units.insert(next_id, unit);
@@ -394,7 +397,7 @@ impl GameState {
             let hex = self.arrival_hex(Hex::from_offset(spec.row, spec.col));
             let id = self.next_unit_id;
             self.next_unit_id += 1;
-            let unit = Unit::new(
+            let unit = Unit::rated(
                 id,
                 &spec.name,
                 spec.side,
@@ -403,6 +406,9 @@ impl GameState {
                 spec.strength,
                 spec.organization,
                 spec.morale,
+                spec.aa,
+                spec.assault_off,
+                spec.assault_def,
                 hex,
             );
             self.log.push(Event::Reinforcement {

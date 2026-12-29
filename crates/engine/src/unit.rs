@@ -116,6 +116,7 @@ pub struct Unit {
     pub side: Side,
     pub nationality: Nationality,
     pub kind: UnitType,
+    /// Current TOE strength points.
     pub strength: u8,
     pub max_strength: u8,
     /// Movement points remaining this turn.
@@ -145,7 +146,7 @@ pub struct Unit {
     pub morale: i8,
     /// In contact with the enemy (Engaged, §15.93): cannot move, only attack.
     pub contact: bool,
-    /// Anti-aircraft (flak) points contributed when aircraft attack this hex (§46).
+    /// Published anti-aircraft (flak) points brought by the formation's TOE.
     pub aa: u8,
     /// Close-assault rating per TOE point, attacking (§4.46).
     pub assault_off: u8,
@@ -153,7 +154,29 @@ pub struct Unit {
     pub assault_def: u8,
 }
 
+/// Placeholder AA used only when the OB roster has no usable row for a counter.
+pub(crate) fn placeholder_aa(kind: UnitType) -> u8 {
+    match kind {
+        UnitType::Artillery => 2,
+        _ => 0,
+    }
+}
+
+/// Placeholder close-assault ratings per TOE point (§4.46): tank 3/3, infantry
+/// 1/2, artillery 1/1.
+pub(crate) fn placeholder_assault(kind: UnitType) -> (u8, u8) {
+    match kind {
+        UnitType::Armor => (3, 3),
+        UnitType::Motorized | UnitType::Infantry => (1, 2),
+        UnitType::Artillery => (1, 1),
+        UnitType::Air => (0, 0),
+    }
+}
+
 impl Unit {
+    /// Construct a unit with the old type-default ratings. Kept for synthetic
+    /// test states; scenario counters come through [`Unit::rated`] with their
+    /// published order-of-battle ratings.
     pub fn new(
         id: UnitId,
         name: &str,
@@ -163,6 +186,38 @@ impl Unit {
         strength: u8,
         organization: Organization,
         morale: i8,
+        hex: Hex,
+    ) -> Self {
+        let (assault_off, assault_def) = placeholder_assault(kind);
+        Unit::rated(
+            id,
+            name,
+            side,
+            nationality,
+            kind,
+            strength,
+            organization,
+            morale,
+            placeholder_aa(kind),
+            assault_off,
+            assault_def,
+            hex,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn rated(
+        id: UnitId,
+        name: &str,
+        side: Side,
+        nationality: Nationality,
+        kind: UnitType,
+        strength: u8,
+        organization: Organization,
+        morale: i8,
+        aa: u8,
+        assault_off: u8,
+        assault_def: u8,
         hex: Hex,
     ) -> Self {
         let fuel_capacity = match kind {
@@ -175,19 +230,6 @@ impl Unit {
             UnitType::Air => 0,
             UnitType::Artillery => 4,
             _ => 3,
-        };
-        // Placeholder AA ratings (full OB AA pending): artillery carries flak.
-        let aa = match kind {
-            UnitType::Artillery => 2,
-            _ => 0,
-        };
-        // Close-assault ratings per TOE point (§4.46): tank 3/3, infantry 1/2,
-        // artillery 1/1.
-        let (assault_off, assault_def) = match kind {
-            UnitType::Armor => (3, 3),
-            UnitType::Motorized | UnitType::Infantry => (1, 2),
-            UnitType::Artillery => (1, 1),
-            UnitType::Air => (0, 0),
         };
         Unit {
             id,

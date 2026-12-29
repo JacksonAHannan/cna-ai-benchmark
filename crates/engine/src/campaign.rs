@@ -804,6 +804,9 @@ mod tests {
             strength: 4,
             organization: Organization::Division,
             morale: 0,
+            aa: 0,
+            assault_off: 1,
+            assault_def: 2,
             row,
             col,
         };

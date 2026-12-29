@@ -12,6 +12,7 @@ pub mod charts;
 pub mod events;
 pub mod fog;
 pub mod map;
+pub mod ob;
 pub mod rng;
 pub mod rules;
 pub mod scenario;
