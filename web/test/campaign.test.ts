@@ -141,6 +141,44 @@ test('a route truck assignment names the depot in the weekly view', () => {
   ]);
 });
 
+test('forward dump stock and losses appear in the weekly views', () => {
+  const withDumps: RecordFile = {
+    horizon: 10,
+    turns: 3,
+    winner: null,
+    decisions: [
+      {
+        turn: 1,
+        side: 'Axis',
+        accepted: [
+          { type: 'buildDump', unit: 1 },
+          { type: 'stockDump', from: { q: 0, r: 0 }, to: { q: 0, r: 3 }, points: 10 },
+        ],
+        ended_turn: true,
+      },
+      { turn: 2, side: 'Axis', ended_turn: true },
+      { turn: 3, side: 'Allied', ended_turn: true },
+    ],
+    events: [
+      { type: 'dumpBuilt', turn: 1, side: 'Axis', hex: { q: 0, r: 3 }, capacity: 8500 },
+      { type: 'dumpStocked', turn: 1, side: 'Axis', from: { q: 0, r: 0 }, to: { q: 0, r: 3 }, amount: 10, stock: 10 },
+      { type: 'dumpStock', turn: 2, side: 'Axis', hex: { q: 0, r: 3 }, stock: 7 },
+      { type: 'dumpLost', turn: 3, side: 'Axis', by: 'Allied', hex: { q: 0, r: 3 }, stock: 7 },
+    ],
+  };
+  const c = buildCampaign(scene, withDumps);
+  assert.deepEqual(c.story.weeks[0].dumps, [{ hex: { q: 0, r: 3 }, side: 'Axis', stock: 10 }]);
+  assert.deepEqual(c.story.weeks[1].dumps, [{ hex: { q: 0, r: 3 }, side: 'Axis', stock: 7 }]);
+  assert.deepEqual(c.story.weeks[2].dumps, []);
+  const orders = weekOrders(c, 1);
+  assert.equal(orders[0].text, 'Ariete builds a forward supply dump');
+  assert.equal(
+    orders[1].text,
+    'Stocks the forward dump at near Tobruk: 10 supply points from Tobruk',
+  );
+  assert.deepEqual(weekUpkeep(c, 3).dumpLosses, [{ name: 'near Tobruk', stock: 7, by: 'Allied' }]);
+});
+
 test('totals, chart and result wording', () => {
   const c = buildCampaign(scene, record);
   const axis = sideTotals(c, 'Axis');

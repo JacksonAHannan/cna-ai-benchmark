@@ -123,6 +123,25 @@ test('truck orders show formation and route points in the plan', () => {
   assert.deepEqual(topSingle[0].assignments, [{ unit: 7, points: 1 }]);
 });
 
+test('forward dump orders are read and explained in the plan', () => {
+  const orders = readOrders(
+    '[{"type":"buildDump","unit":6},{"type":"stockDump","from":{"q":0,"r":0},"to":{"q":0,"r":5},"points":10}]',
+  );
+  assert.deepEqual(orders.map((o) => o.kind), ['buildDump', 'stockDump']);
+  assert.deepEqual([orders[1].from, orders[1].to, orders[1].points], [{ q: 0, r: 0 }, { q: 0, r: 5 }, 10]);
+  const groups = describePlan(
+    buildCampaign(scene, { horizon: 10, turns: 0, winner: null, decisions: [], events: [] }),
+    1,
+    orders,
+  );
+  assert.deepEqual(groups.map((g) => g.name), ['Maletti', 'Stock dump']);
+  assert.equal(groups[0].lines[0].text, 'Build a forward supply dump');
+  assert.equal(groups[1].lines[0].text, 'Stock dump: move 10 supply from Tobruk to near Tobruk');
+  const alias = readOrders('[{"type":"supply_dump","from":"0,0","to":"0,5","points":"4"}]');
+  assert.equal(alias[0].kind, 'stockDump');
+  assert.equal(alias[0].points, 4);
+});
+
 test('a unit\'s orders are grouped, named and measured from where it stands', () => {
   const groups = describePlan(buildCampaign(scene, { horizon: 10, turns: 0, winner: null, decisions: [], events: [] }), 1, readOrders(REPLY));
   assert.deepEqual(groups.map((g) => g.name), ['Maletti', 'Unit 7', '']);

@@ -376,6 +376,13 @@ function orderText(campaign: Campaign, action: RecordAction, names: Map<number, 
         ? `Truck order: ${parts}`
         : 'Cleared the truck order (no trucks assigned)';
     }
+    case 'buildDump':
+      return `${name ?? 'A unit'} builds a forward supply dump`;
+    case 'stockDump': {
+      const from = action.from ? whereabouts(campaign, action.from) : 'a depot';
+      const to = action.to ? whereabouts(campaign, action.to) : 'a forward dump';
+      return `Stocks the forward dump at ${to}: ${action.points ?? 0} supply points from ${from}`;
+    }
     case 'airRecon':
       return `${name} scouts ${target ?? 'ahead'}`;
     case 'bomb':
@@ -436,6 +443,12 @@ export interface ShortageRow {
   strengthLost: number;
 }
 
+export interface DumpLossRow {
+  name: string;
+  stock: number;
+  by: Side | null;
+}
+
 export interface Upkeep {
   pasta: string[];
   evaporation: { subject: string; amount: number }[];
@@ -443,6 +456,8 @@ export interface Upkeep {
   shortages: ShortageRow[];
   /** Units whose supply was delivered by spending a truck point this week. */
   trucked: string[];
+  /** Forward supply dumps overrun by the enemy this week. */
+  dumpLosses: DumpLossRow[];
   convoy: number;
 }
 
@@ -486,6 +501,13 @@ export function weekUpkeep(campaign: Campaign, week: number): Upkeep {
     cut: (campaign.frames[week]?.units ?? []).filter((u) => u.cutSince != null).map((u) => u.name),
     shortages: [...shortages.values()],
     trucked,
+    dumpLosses: events
+      .filter((e) => e.type === 'dumpLost' && e.hex)
+      .map((e) => ({
+        name: whereabouts(campaign, e.hex!),
+        stock: e.stock ?? 0,
+        by: e.by ?? null,
+      })),
     convoy: events.filter((e) => e.type === 'convoy').reduce((sum, e) => sum + (e.tons ?? 0), 0),
   };
 }

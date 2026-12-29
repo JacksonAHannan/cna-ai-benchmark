@@ -623,6 +623,8 @@ fn action_type(action: &cna_engine::Action) -> String {
         cna_engine::Action::SetPlan { .. } => "plan",
         cna_engine::Action::SupplyOrder { .. } => "supplyOrder",
         cna_engine::Action::TruckOrder { .. } => "truckOrder",
+        cna_engine::Action::BuildDump { .. } => "buildDump",
+        cna_engine::Action::StockDump { .. } => "stockDump",
         cna_engine::Action::Pass { .. } => "pass",
         cna_engine::Action::EndTurn { .. } => "endTurn",
     }
@@ -657,6 +659,8 @@ fn summarise(
     let mut shortages: std::collections::BTreeMap<String, u32> = Default::default();
     let mut supply_cost = (0u32, 0u32);
     let mut trucks_used = 0u32;
+    let mut dumps_lost = 0u32;
+    let mut dump_supply_lost = 0u32;
     for event in events {
         match event {
             Event::Supply {
@@ -686,6 +690,14 @@ fn summarise(
                 supply_cost.0 += water_lost;
                 supply_cost.1 += strength_lost;
             }
+            Event::DumpLost {
+                side: event_side,
+                stock,
+                ..
+            } if *event_side == side => {
+                dumps_lost += 1;
+                dump_supply_lost += stock;
+            }
             _ => {}
         }
     }
@@ -696,6 +708,8 @@ fn summarise(
         water_lost: supply_cost.0,
         strength_lost: supply_cost.1,
         trucks_used,
+        dumps_lost,
+        dump_supply_lost,
     };
     outcome_summary(
         winner,
@@ -783,9 +797,12 @@ fn controlled_units(action: &Action) -> Vec<UnitId> {
         }
         Action::AirRecon { squadron, .. } | Action::Bomb { squadron, .. } => vec![*squadron],
         Action::SetPlan { unit, .. } => vec![*unit],
-        // Supply and truck orders are side-level standing orders, checked by
-        // role in the team loop (only the CinC may send them).
-        Action::SupplyOrder { .. } | Action::TruckOrder { .. } => vec![],
+        Action::BuildDump { unit } => vec![*unit],
+        // Supply, truck and dump stock orders are side-level standing orders,
+        // checked by role in the team loop (only the CinC may send them).
+        Action::SupplyOrder { .. } | Action::TruckOrder { .. } | Action::StockDump { .. } => {
+            vec![]
+        }
         Action::Pass | Action::EndTurn => vec![],
     }
 }
@@ -857,7 +874,9 @@ pub async fn run_streaming_team(
                     // the side's standing supply order belongs to the CinC alone.
                     let controls = if matches!(
                         action,
-                        Action::SupplyOrder { .. } | Action::TruckOrder { .. }
+                        Action::SupplyOrder { .. }
+                            | Action::TruckOrder { .. }
+                            | Action::StockDump { .. }
                     ) {
                         role.sets_supply_order()
                     } else {
@@ -879,6 +898,8 @@ pub async fn run_streaming_team(
                             "only the CinC may set the supply order".to_string()
                         } else if matches!(action, Action::TruckOrder { .. }) {
                             "only the CinC may set the truck order".to_string()
+                        } else if matches!(action, Action::StockDump { .. }) {
+                            "only the CinC may stock a dump".to_string()
                         } else {
                             format!("not {role:?}'s to command")
                         };

@@ -54,6 +54,9 @@ pub struct DepotView {
     pub name: String,
     pub side: Side,
     pub capacity: u32,
+    /// True for a player-built forward supply dump rather than a printed port.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub forward: bool,
 }
 
 /// The viewer's supply picture: standing order, trucks, depot stocks and the
@@ -87,6 +90,13 @@ pub struct DepotStockView {
     pub name: String,
     pub stock: u32,
     pub capacity: u32,
+    /// True for a player-built forward supply dump rather than a printed port.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub forward: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -250,6 +260,9 @@ fn event_visible_to(event: &Event, viewer: Side) -> bool {
         Event::Supply { side, .. }
         | Event::SupplyOrder { side, .. }
         | Event::TruckOrder { side, .. }
+        | Event::DumpBuilt { side, .. }
+        | Event::DumpStocked { side, .. }
+        | Event::DumpStock { side, .. }
         | Event::SupplyCost { side, .. } => *side == viewer,
         _ => true,
     }
@@ -331,8 +344,21 @@ impl GameState {
                     name: name.to_string(),
                     side,
                     capacity: self.depot_limit(h),
+                    forward: false,
                 });
             }
+        }
+        for (hex, owner) in self.forward_dumps() {
+            if owner != side && !self.is_visible_to(side, hex) {
+                continue;
+            }
+            depots.push(DepotView {
+                hex,
+                name: "Forward dump".to_string(),
+                side: owner,
+                capacity: self.depot_limit(hex),
+                forward: true,
+            });
         }
 
         let mut recent_events: Vec<Event> = self
@@ -445,17 +471,13 @@ impl GameState {
             .depots_of(side)
             .into_iter()
             .filter_map(|hex| {
-                let name = self
-                    .map
-                    .get(hex)
-                    .and_then(|m| m.site.as_ref())
-                    .and_then(|s| s.depot())
-                    .map(|(_, name, _)| name.to_string())?;
+                let name = self.depot_name(hex)?;
                 Some(DepotStockView {
                     hex,
                     name,
                     stock: self.depot_stock.get(&hex).copied().unwrap_or(0),
                     capacity: self.depot_limit(hex),
+                    forward: self.is_forward_dump(hex),
                 })
             })
             .collect();
@@ -471,13 +493,7 @@ impl GameState {
                 _ => false,
             })
             .map(|assignment| {
-                let route_name = assignment.route.and_then(|hex| {
-                    self.map
-                        .get(hex)
-                        .and_then(|m| m.site.as_ref())
-                        .and_then(|s| s.depot())
-                        .map(|(_, name, _)| name.to_string())
-                });
+                let route_name = assignment.route.and_then(|hex| self.depot_name(hex));
                 TruckAssignmentView {
                     unit: assignment.unit,
                     route: assignment.route,
@@ -704,6 +720,11 @@ impl GameState {
         for &hex in &self.map.depots {
             focus.push(px(hex));
         }
+        for (hex, owner) in self.forward_dumps() {
+            if owner == side || self.is_visible_to(side, hex) {
+                focus.push(px(hex));
+            }
+        }
         let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
         let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
         for (x, y) in &focus {
@@ -745,6 +766,12 @@ impl GameState {
         for &depot in &self.map.depots {
             let (x, y) = px(depot);
             put(&mut grid, x, y, '$');
+        }
+        for (dump, owner) in self.forward_dumps() {
+            if owner == side || self.is_visible_to(side, dump) {
+                let (x, y) = px(dump);
+                put(&mut grid, x, y, '$');
+            }
         }
         for u in self.units.values() {
             if u.eliminated() {

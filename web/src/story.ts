@@ -47,6 +47,7 @@ export const REFUSAL_REASONS: Record<string, string> = {
   CannotRetreat: 'it had nowhere to retreat to',
   Engaged: 'the unit was engaged',
   InvalidAssignment: 'that truck assignment was not valid',
+  InvalidDump: 'that forward dump order was not valid',
 };
 
 /**
@@ -79,6 +80,10 @@ export interface RecordAction {
   units?: number[];
   /** `truckOrder`: standing points assigned to formations or depot routes. */
   assignments?: TruckAssignment[];
+  /** `stockDump`: source depot, target dump and points moved. */
+  from?: Hex;
+  to?: Hex;
+  points?: number;
   attacker?: number;
   /** A unit id for `attack`, a hex for `airRecon`/`bomb`. */
   target?: number | Hex;
@@ -492,6 +497,12 @@ export interface WeekLoss {
   unit?: number;
 }
 
+export interface Dump {
+  hex: Hex;
+  side: Side;
+  stock: number;
+}
+
 export interface Week {
   turn: number;
   sides: Record<Side, SideWeek>;
@@ -499,6 +510,8 @@ export interface Week {
   convoy: number;
   attacks: WeekAttack[];
   losses: WeekLoss[];
+  /** Forward supply dumps standing at the end of the week, with their stock. */
+  dumps: Dump[];
   goals: Goal[];
 }
 
@@ -533,6 +546,8 @@ export function buildStory(record: RecordFile, scene: Scene): Story {
   const snapshots: Map<number, BroadcastUnit>[] = [];
   const supplyOrders: Record<Side, number[]> = { Allied: [], Axis: [] };
   const truckOrders: Record<Side, TruckAssignment[]> = { Allied: [], Axis: [] };
+  const dumps = new Map<string, Dump>();
+  const dumpKey = (hex: Hex): string => `${hex.q},${hex.r}`;
   const byTurn = new Map<number, Event[]>();
   for (const event of record?.events ?? []) {
     if (event.turn == null) continue;
@@ -551,6 +566,17 @@ export function buildStory(record: RecordFile, scene: Scene): Story {
         event.assignments
       ) {
         truckOrders[event.side] = [...event.assignments];
+      }
+      if (event.type === 'dumpBuilt' && event.hex && event.side) {
+        dumps.set(dumpKey(event.hex), { hex: event.hex, side: event.side, stock: event.stock ?? 0 });
+      } else if (event.type === 'dumpStocked' && event.to && event.side) {
+        const dump = dumps.get(dumpKey(event.to));
+        if (dump) dump.stock = event.stock ?? 0;
+      } else if (event.type === 'dumpStock' && event.hex) {
+        const dump = dumps.get(dumpKey(event.hex));
+        if (dump) dump.stock = event.stock ?? 0;
+      } else if (event.type === 'dumpLost' && event.hex) {
+        dumps.delete(dumpKey(event.hex));
       }
     }
     snapshots.push(new Map([...units].map(([id, unit]) => [id, { ...unit }])));
@@ -607,6 +633,9 @@ export function buildStory(record: RecordFile, scene: Scene): Story {
       losses: turnEvents
         .filter((e) => e.type === 'elimination')
         .map((e) => ({ name: e.name, side: e.side, unit: e.unit })),
+      dumps: [...dumps.values()]
+        .map((dump) => ({ ...dump, hex: { ...dump.hex } }))
+        .sort((a, b) => a.side.localeCompare(b.side) || a.hex.r - b.hex.r || a.hex.q - b.hex.q),
       goals: [],
     });
   }

@@ -4,7 +4,7 @@
 use crate::action::TruckAssignment;
 use crate::campaign::CampaignRules;
 use crate::events::{Event, EventLog};
-use crate::map::{Hex, Map};
+use crate::map::{Hex, Map, Terrain};
 use crate::rng::Rng;
 use crate::scenario::{Scenario, UnitSpec};
 use crate::side::Side;
@@ -62,6 +62,11 @@ pub struct GameState {
     #[serde(default)]
     pub(crate) depot_owners: HashMap<Hex, Side>,
     pub(crate) depot_stock: HashMap<Hex, u32>,
+    /// Forward supply dumps built by the sides. Map depots keep their printed
+    /// owners in `depot_owners`/the map; these are player-built and disappear when
+    /// the enemy overruns their hex. Stock lives in `depot_stock`.
+    #[serde(default)]
+    pub(crate) forward_dumps: HashMap<Hex, ForwardDump>,
     /// Each side's standing supply priority. Units are fed in list order;
     /// units left out go short.
     #[serde(default)]
@@ -95,6 +100,15 @@ pub struct GameState {
 
 type ReachMap = HashMap<Hex, u32>;
 type ReachCache = Arc<Mutex<HashMap<(Hex, u32), Arc<ReachMap>>>>;
+
+/// A player-built forward supply dump. Unlike a map port it is not replenished
+/// weekly; stock arrives only through `stockDump` and is lost if the dump is
+/// overrun.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardDump {
+    pub side: Side,
+    pub capacity: u32,
+}
 
 /// One unit that went short in a supply phase, why, and what the week cost it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,6 +277,7 @@ impl GameState {
             depot_bombed_stage: HashSet::new(),
             axis_convoy: 0,
             depot_owners,
+            forward_dumps: HashMap::new(),
             depot_stock: HashMap::new(),
             supply_orders: HashMap::new(),
             truck_assignments: HashMap::new(),
@@ -496,6 +511,9 @@ impl GameState {
     /// The side a depot currently supplies. Falls back to the map's starting
     /// owner so states saved before owners were tracked still load.
     pub fn depot_owner(&self, hex: Hex) -> Option<Side> {
+        if let Some(dump) = self.forward_dumps.get(&hex) {
+            return Some(dump.side);
+        }
         if let Some(&side) = self.depot_owners.get(&hex) {
             return Some(side);
         }
@@ -506,18 +524,59 @@ impl GameState {
             .map(|(side, _, _)| side)
     }
 
-    /// Depots currently supplying `side`, in map order.
+    /// Whether `hex` is a player-built forward dump.
+    pub fn is_forward_dump(&self, hex: Hex) -> bool {
+        self.forward_dumps.contains_key(&hex)
+    }
+
+    /// Forward dumps, sorted by hex for deterministic observations and digests.
+    pub fn forward_dumps(&self) -> Vec<(Hex, Side)> {
+        let mut dumps: Vec<(Hex, Side)> = self
+            .forward_dumps
+            .iter()
+            .map(|(&hex, dump)| (hex, dump.side))
+            .collect();
+        dumps.sort_by_key(|(hex, _)| (hex.r, hex.q));
+        dumps
+    }
+
+    /// A depot's display name: its printed name on the map, or "Forward dump".
+    pub fn depot_name(&self, hex: Hex) -> Option<String> {
+        if self.map.get(hex).and_then(|m| m.site.as_ref()).and_then(|s| s.depot()).is_some() {
+            return self
+                .map
+                .get(hex)
+                .and_then(|m| m.site.as_ref())
+                .and_then(|s| s.depot())
+                .map(|(_, name, _)| name.to_string());
+        }
+        self.is_forward_dump(hex).then(|| "Forward dump".to_string())
+    }
+
+    /// Depots currently supplying `side`, map depots first in map order, then
+    /// forward dumps in hex order.
     pub fn depots_of(&self, side: Side) -> Vec<Hex> {
-        self.map
+        let mut depots: Vec<Hex> = self
+            .map
             .depots
             .iter()
             .copied()
             .filter(|&hex| self.depot_owner(hex) == Some(side))
-            .collect()
+            .collect();
+        depots.extend(
+            self.forward_dumps()
+                .into_iter()
+                .filter(|(_, dump_side)| *dump_side == side)
+                .map(|(hex, _)| hex),
+        );
+        depots
     }
 
     /// A depot's listed maximum weekly capacity, before damage or efficiency.
     pub fn depot_capacity(&self, hex: Hex) -> u32 {
+        if let Some(dump) = self.forward_dumps.get(&hex) {
+            return dump.capacity;
+        }
         self.map
             .get(hex)
             .and_then(|m| m.site.as_ref())
@@ -526,13 +585,27 @@ impl GameState {
             .unwrap_or(0)
     }
 
-    /// The published maximum efficiency of a port; 0 for a plain supply dump.
+    /// The published maximum efficiency of a port; 0 for a plain supply dump
+    /// (including every forward dump).
     pub fn depot_max_efficiency(&self, hex: Hex) -> u32 {
+        if self.forward_dumps.contains_key(&hex) {
+            return 0;
+        }
         self.map
             .get(hex)
             .and_then(|m| m.site.as_ref())
             .map(|s| s.depot_max_efficiency())
             .unwrap_or(0)
+    }
+
+    /// Published §54.5 dump maxima, summed across ammo/fuel/stores/water points
+    /// because the engine keeps one supply-point stock per depot.
+    pub(crate) fn forward_dump_capacity(terrain: Terrain) -> u32 {
+        match terrain {
+            Terrain::MajorCity => u32::MAX,
+            Terrain::Village => 14_500,
+            _ => 8_500,
+        }
     }
 
     /// A port's current efficiency level (0 for a non-port depot).
@@ -606,8 +679,14 @@ impl GameState {
     /// without mutating the game state. Used by replenishment and the forecast.
     fn stocked_depots(&self, axis_convoy: u32) -> HashMap<Hex, u32> {
         let mut stocks = HashMap::new();
-        let axis_depots = self.depots_of(Side::Axis);
-        let axis_cap: u32 = axis_depots.iter().map(|&d| self.depot_limit(d)).sum();
+        let axis_cap: u32 = self
+            .map
+            .depots
+            .iter()
+            .copied()
+            .filter(|&d| self.depot_owner(d) == Some(Side::Axis))
+            .map(|d| self.depot_limit(d))
+            .sum();
         for &d in &self.map.depots {
             let cap = self.depot_limit(d);
             let side = self.depot_owner(d).unwrap_or(Side::Axis);
@@ -621,6 +700,11 @@ impl GameState {
                 cap
             };
             stocks.insert(d, stock);
+        }
+        // Forward dumps are not replenished from the convoy: they keep whatever
+        // stock the side moved into them.
+        for &hex in self.forward_dumps.keys() {
+            stocks.insert(hex, self.depot_stock.get(&hex).copied().unwrap_or(0));
         }
         stocks
     }
@@ -639,6 +723,25 @@ impl GameState {
         } else {
             crate::charts::monthly_tonnage(year, month, 3).unwrap_or(0) / 4
         }
+    }
+
+    /// The side's haul budget in truck CP for supply and dump transfers.
+    pub(crate) fn route_budget(&self, side: Side) -> u32 {
+        SUPPLY_ROUTE_CP
+            .iter()
+            .find(|(s, _)| *s == side)
+            .map(|(_, cp)| *cp)
+            .unwrap_or(60)
+    }
+
+    /// Whether a depot's stock can be hauled to `to`: same hex, the road/coast
+    /// network, or within the side's truck-CP budget.
+    pub(crate) fn depot_route_reaches(&self, from: Hex, to: Hex, side: Side) -> bool {
+        from == to
+            || self.on_the_network_with(to, from)
+            || self
+                .cached_truck_reach(from, self.route_budget(side))
+                .contains_key(&to)
     }
 
     /// The side's weekly truck allowance.
@@ -915,12 +1018,29 @@ impl GameState {
     fn run_supply(&mut self) {
         let side = self.active;
         let stocks = self.depot_stock.clone();
+        let before_dumps: Vec<(Hex, u32)> = self
+            .forward_dumps()
+            .into_iter()
+            .filter(|(_, dump_side)| *dump_side == side)
+            .map(|(hex, _)| (hex, stocks.get(&hex).copied().unwrap_or(0)))
+            .collect();
         let trucks = self.trucks.get(&side).copied().unwrap_or(0);
         let skipped = HashSet::new();
         let (decisions, new_stocks, new_trucks) =
             self.allocate_supply(side, stocks, trucks, &skipped);
         self.depot_stock = new_stocks;
         self.trucks.insert(side, new_trucks);
+        for (hex, before) in before_dumps {
+            let after = self.depot_stock.get(&hex).copied().unwrap_or(0);
+            if after != before {
+                self.log.push(Event::DumpStock {
+                    turn: self.turn,
+                    side,
+                    hex,
+                    stock: after,
+                });
+            }
+        }
 
         let mut shortages = Vec::new();
         for decision in decisions {
@@ -1370,6 +1490,15 @@ impl GameState {
         bombed.sort_unstable();
         if !bombed.is_empty() {
             out.push_str(&format!("port_bombed={bombed:?}\n"));
+        }
+
+        let mut dumps: Vec<(&Hex, &ForwardDump)> = self.forward_dumps.iter().collect();
+        dumps.sort_by_key(|(h, _)| (h.r, h.q));
+        for (h, dump) in dumps {
+            out.push_str(&format!(
+                "forward_dump={},{}|{:?}|cap={}\n",
+                h.q, h.r, dump.side, dump.capacity
+            ));
         }
 
         let mut trucks: Vec<(&Side, &u32)> = self.trucks.iter().collect();

@@ -178,6 +178,64 @@ fn decide(obs: &Observation, failed: &HashSet<(UnitId, Hex)>) -> Action {
         }
     }
 
+    // 0b. A forward dump gives the side a stocked field depot the live view can
+    // show: build one near an owned port when none exists, then stock it once.
+    let own_dumps: Vec<&cna_engine::DepotStockView> = obs
+        .supply
+        .depots
+        .iter()
+        .filter(|depot| depot.forward)
+        .collect();
+    if own_dumps.is_empty() {
+        let depots: Vec<cna_engine::DepotStockView> = obs
+            .supply
+            .depots
+            .iter()
+            .filter(|depot| !depot.forward)
+            .cloned()
+            .collect();
+        let builder = own
+            .iter()
+            .filter(|unit| unit.kind != UnitType::Air && unit.hex.is_some())
+            .filter(|unit| !obs.depots.iter().any(|depot| Some(depot.hex) == unit.hex))
+            .min_by_key(|unit| {
+                let hex = unit.hex.unwrap();
+                (
+                    depots
+                        .iter()
+                        .map(|depot| hex.distance(depot.hex))
+                        .min()
+                        .unwrap_or(i32::MAX),
+                    unit.id,
+                )
+            });
+        if let Some(unit) = builder {
+            return Action::BuildDump { unit: unit.id };
+        }
+    } else if may_order_supply {
+        if let Some(dump) = own_dumps.iter().find(|depot| depot.stock == 0) {
+            if let Some(source) = obs
+                .supply
+                .depots
+                .iter()
+                .filter(|depot| !depot.forward && depot.stock > 0)
+                .min_by_key(|depot| depot.hex.distance(dump.hex))
+            {
+                let points = source
+                    .stock
+                    .min(dump.capacity.saturating_sub(dump.stock))
+                    .min(10);
+                if points > 0 {
+                    return Action::StockDump {
+                        from: source.hex,
+                        to: dump.hex,
+                        points,
+                    };
+                }
+            }
+        }
+    }
+
     // 1. Attack any adjacent (or artillery-range) visible enemy.
     for u in &own {
         if u.kind == UnitType::Air {

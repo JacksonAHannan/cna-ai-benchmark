@@ -53,6 +53,39 @@ pub enum Event {
         side: Side,
         assignments: Vec<TruckAssignment>,
     },
+    /// A side built a forward supply dump on a unit's hex.
+    DumpBuilt {
+        turn: u32,
+        side: Side,
+        hex: Hex,
+        capacity: u32,
+    },
+    /// A side moved supply points from an owned depot into a forward dump.
+    DumpStocked {
+        turn: u32,
+        side: Side,
+        from: Hex,
+        to: Hex,
+        amount: u32,
+        /// Stock remaining in the dump after the transfer.
+        stock: u32,
+    },
+    /// A forward dump's stock after a supply phase drew on it.
+    DumpStock {
+        turn: u32,
+        side: Side,
+        hex: Hex,
+        stock: u32,
+    },
+    /// A forward dump overrun by the enemy: the dump and its stock are lost.
+    DumpLost {
+        turn: u32,
+        side: Side,
+        /// The side that overran the hex.
+        by: Side,
+        hex: Hex,
+        stock: u32,
+    },
     /// What a week without supply cost one unit.
     SupplyCost {
         turn: u32,

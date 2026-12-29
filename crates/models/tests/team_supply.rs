@@ -3,7 +3,7 @@
 //! the whole side.
 
 use async_trait::async_trait;
-use cna_engine::{default_scenario, Action, ActionError, Event, GameState, Observation, Role, SupplyShortageReason};
+use cna_engine::{default_scenario, Action, ActionError, Event, GameState, Hex, Observation, Role, SupplyShortageReason};
 use cna_models::mock::MockAgent;
 use cna_models::{run_streaming, run_streaming_team, Agent, ModelError};
 use std::sync::Arc;
@@ -171,6 +171,11 @@ async fn non_cinc_roles_are_refused_the_supply_order() {
             vec![
                 Action::SupplyOrder { units: vec![] },
                 Action::TruckOrder { assignments: vec![] },
+                Action::StockDump {
+                    from: Hex { q: 0, r: 0 },
+                    to: Hex { q: 1, r: 1 },
+                    points: 1,
+                },
                 Action::EndTurn,
             ],
         ),
@@ -194,6 +199,10 @@ async fn non_cinc_roles_are_refused_the_supply_order() {
     assert!(
         refused.iter().any(|rejected| rejected.error.contains("truck order")),
         "Logistics truckOrder should be refused: {refused:?}"
+    );
+    assert!(
+        refused.iter().any(|rejected| rejected.error.contains("stock a dump")),
+        "Logistics stockDump should be refused: {refused:?}"
     );
     assert!(
         refused.iter().all(|rejected| rejected.error.contains("CinC")),

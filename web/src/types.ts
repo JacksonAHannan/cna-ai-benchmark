@@ -55,6 +55,7 @@ export interface DepotView {
   name: string;
   side: Side;
   capacity: number;
+  forward?: boolean;
 }
 
 export interface Unit {
@@ -107,6 +108,9 @@ export interface Event {
   amount?: number;
   rate_percent?: number;
   tons?: number;
+  capacity?: number;
+  stock?: number;
+  by?: Side;
   status?: string;
   demand?: number;
   by_truck?: boolean;
