@@ -75,6 +75,7 @@ test('supply orders and shortages appear in the weekly views', () => {
       { turn: 2, side: 'Axis', ended_turn: true },
     ],
     events: [
+      { type: 'truckOrder', turn: 1, side: 'Axis', assignments: [{ unit: 1, points: 1 }] },
       { type: 'supply', turn: 2, side: 'Axis', unit: 1, name: 'Ariete', status: 'outOfSupply', reason: 'noStock', demand: 6 },
       { type: 'supply', turn: 2, side: 'Axis', unit: 2, name: '7th Armoured', status: 'inSupply', by_truck: true },
       { type: 'supplyCost', turn: 2, side: 'Axis', unit: 1, name: 'Ariete', water_lost: 1, strength_lost: 1 },
@@ -109,7 +110,9 @@ test('a route truck assignment names the depot in the weekly view', () => {
         ended_turn: true,
       },
     ],
-    events: [],
+    events: [
+      { type: 'truckOrder', turn: 1, side: 'Axis', assignments: [{ route: { q: 0, r: 0 }, points: 2 }] },
+    ],
   };
   const c = buildCampaign(withDepot, record);
   assert.equal(weekOrders(c, 1)[0].text, 'Truck order: route from Tobruk (2 trucks)');

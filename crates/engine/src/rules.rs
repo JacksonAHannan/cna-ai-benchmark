@@ -182,6 +182,14 @@ impl GameState {
                     if unit.eliminated() {
                         continue;
                     }
+                    if assignment.points > 1 {
+                        return Err(ActionError::new(
+                            ActionErrorKind::InvalidAssignment,
+                            format!(
+                                "unit {unit_id} can use at most one truck point a week; assign extra points to a depot route"
+                            ),
+                        ));
+                    }
                 }
                 (None, Some(route)) => {
                     if self.map.get(route).is_none() {

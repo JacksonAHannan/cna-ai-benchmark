@@ -196,4 +196,29 @@ fn a_truck_order_parses_formations_and_depot_routes() {
         }
         other => panic!("expected a truck order, got {other:?}"),
     }
+
+    let loose = parse_plan(
+        r#"[{"type":"trucks","assignments":[{"unitId":"3","points":"1"}]},{"type":"truckOrder","unit":4,"points":1},{"type":"truckOrder","route":"2,14","points":1}]"#,
+    )
+    .expect("loose truck spellings");
+    match &loose[0] {
+        Action::TruckOrder { assignments } => {
+            assert_eq!(assignments[0].unit, Some(3));
+            assert_eq!(assignments[0].points, 1);
+        }
+        other => panic!("expected a truck order, got {other:?}"),
+    }
+    match &loose[1] {
+        Action::TruckOrder { assignments } => {
+            assert_eq!(assignments[0].unit, Some(4));
+            assert_eq!(assignments[0].points, 1);
+        }
+        other => panic!("expected a truck order, got {other:?}"),
+    }
+    match &loose[2] {
+        Action::TruckOrder { assignments } => {
+            assert_eq!(assignments[0].route.map(|h| (h.q, h.r)), Some((2, 14)));
+        }
+        other => panic!("expected a truck order, got {other:?}"),
+    }
 }

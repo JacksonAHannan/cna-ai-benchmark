@@ -530,7 +530,16 @@ export function buildStory(record: RecordFile, scene: Scene): Story {
   const weeks: Week[] = [];
   for (let turn = 1; turn <= played; turn += 1) {
     const turnEvents = byTurn.get(turn) ?? [];
-    for (const event of turnEvents) applyEvent(units, event);
+    for (const event of turnEvents) {
+      applyEvent(units, event);
+      if (
+        event.type === 'truckOrder' &&
+        (event.side === 'Allied' || event.side === 'Axis') &&
+        event.assignments
+      ) {
+        truckOrders[event.side] = [...event.assignments];
+      }
+    }
     snapshots.push(new Map([...units].map(([id, unit]) => [id, { ...unit }])));
     const sides = {} as Record<Side, SideWeek>;
     for (const side of ['Allied', 'Axis'] as Side[]) {
@@ -540,7 +549,6 @@ export function buildStory(record: RecordFile, scene: Scene): Story {
       const refused: RejectedAction[] = decisions.flatMap((d) => d.rejected ?? []);
       for (const action of accepted) {
         if (action.type === 'supplyOrder') supplyOrders[side] = [...(action.units ?? [])];
-        if (action.type === 'truckOrder') truckOrders[side] = [...(action.assignments ?? [])];
       }
       sides[side] = {
         units: mine.length,

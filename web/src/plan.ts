@@ -4,7 +4,7 @@
 // `crates/models/src/adapter.rs`). This reads the same spellings for display
 // only, and reads them while the reply is still arriving.
 
-import { hexDistance, whereabouts, worldX, worldY } from './campaign.ts';
+import { describeTruckOrder, depotNameOf, hexDistance, whereabouts, worldX, worldY } from './campaign.ts';
 import type { Campaign, FrameUnit } from './campaign.ts';
 import type { Hex, TruckAssignment } from './types';
 
@@ -32,12 +32,21 @@ const KINDS: Record<string, OrderKind> = {
   bomb: 'bomb', bombing: 'bomb', airbomb: 'bomb', bombard: 'bomb',
   plan: 'plan', setplan: 'plan', intent: 'plan', setobjective: 'plan',
   supplyorder: 'supplyOrder', supplyorders: 'supplyOrder', supply: 'supplyOrder', supplypriority: 'supplyOrder',
-  truckorder: 'truckOrder', truckorders: 'truckOrder', truckassignment: 'truckOrder', truckassignments: 'truckOrder', trucks: 'truckOrder',
+  truckorder: 'truckOrder', truckorders: 'truckOrder', truckassignment: 'truckOrder', truckassignments: 'truckOrder', truck: 'truckOrder', trucks: 'truckOrder',
   pass: 'pass', hold: 'pass', skip: 'pass',
   endturn: 'endTurn', end: 'endTurn', done: 'endTurn', finishturn: 'endTurn',
 };
 
-const asId = (value: unknown): number | null => (typeof value === 'number' ? value : null);
+const asId = (value: unknown): number | null => {
+  if (typeof value === 'number') return Number.isInteger(value) ? value : null;
+  if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) return Number(value.trim());
+  return null;
+};
+const asNumber = (value: unknown): number | null => {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value.trim())) return Number(value.trim());
+  return null;
+};
 
 function asTarget(value: unknown): PlanOrder['target'] {
   if (typeof value === 'number') return value;
@@ -67,21 +76,29 @@ function asOrder(o: Json): PlanOrder | null {
   const units = (Array.isArray(rawUnits) ? rawUnits : rawUnits == null ? [] : [rawUnits])
     .map((n) => asId(n))
     .filter((n): n is number => n !== null);
-  const rawAssignments = o.assignments ?? o.trucks ?? o.truckAssignments ?? o.truck_assignments ?? o.order;
+  const listed = o.assignments ?? o.trucks ?? o.truckAssignments ?? o.truck_assignments ?? o.order;
+  const singleTarget = o.unit ?? o.unitId ?? o.unit_id ?? o.route ?? o.depot ?? o.hex;
+  const rawAssignments =
+    kind === 'truckOrder' && listed == null && singleTarget != null
+      ? [{ unit: o.unit ?? o.unitId ?? o.unit_id, route: o.route ?? o.depot ?? o.hex, points: o.points }]
+      : listed;
   const items = rawAssignments == null ? [] : Array.isArray(rawAssignments) ? rawAssignments : [rawAssignments];
-  const assignments = items
-    .map((item): TruckAssignment | null => {
-      if (!item || typeof item !== 'object') return null;
-      const a = item as Json;
-      if (typeof a.points !== 'number') return null;
-      const points = a.points;
-      const unit = asId(a.unit ?? a.unitId ?? a.unit_id);
-      if (unit !== null) return { unit, points };
-      const route = asTarget(a.route ?? a.depot ?? a.hex);
-      if (route && typeof route === 'object') return { route, points };
-      return null;
-    })
-    .filter((a): a is TruckAssignment => a !== null);
+  const assignments =
+    kind === 'truckOrder'
+      ? items
+          .map((item): TruckAssignment | null => {
+            if (!item || typeof item !== 'object') return null;
+            const a = item as Json;
+            const points = asNumber(a.points);
+            if (points === null) return null;
+            const unit = asId(a.unit ?? a.unitId ?? a.unit_id ?? a.id);
+            if (unit !== null) return { unit, points };
+            const route = asTarget(a.route ?? a.depot ?? a.hex);
+            if (route && typeof route === 'object') return { route, points };
+            return null;
+          })
+          .filter((a): a is TruckAssignment => a !== null)
+      : [];
   return {
     kind,
     unit: kind === 'supplyOrder' || kind === 'truckOrder' ? null : asId(actor ?? o.unit ?? o.unitId ?? o.unit_id ?? o.id),
@@ -292,14 +309,7 @@ export function describePlan(campaign: Campaign | null, turn: number, orders: Pl
   }
   const nameOf = (id: number): string => units.get(id)?.name ?? `Unit ${id}`;
   const depotName = (route: Hex): string =>
-    campaign?.scene.depots.find((d) => d.hex.q === route.q && d.hex.r === route.r)?.name ??
-    `hex ${route.q}, ${route.r}`;
-  const assignmentText = (assignment: TruckAssignment): string => {
-    const trucks = `${assignment.points} ${assignment.points === 1 ? 'truck' : 'trucks'}`;
-    if (assignment.unit != null) return `${nameOf(assignment.unit)} (${trucks})`;
-    if (assignment.route) return `route from ${depotName(assignment.route)} (${trucks})`;
-    return `unassigned (${trucks})`;
-  };
+    campaign ? depotNameOf(campaign, route) : `hex ${route.q}, ${route.r}`;
   const place = (target: PlanOrder['target']): string => {
     if (target === null) return 'an unclear target';
     if (typeof target === 'number') return nameOf(target);
@@ -316,7 +326,7 @@ export function describePlan(campaign: Campaign | null, turn: number, orders: Pl
         : 'Supply order: none (all units go short)';
     } else if (kind === 'truckOrder') {
       line.text = assignments.length
-        ? `Truck order: ${assignments.map(assignmentText).join(', ')}`
+        ? `Truck order: ${describeTruckOrder(assignments, nameOf, depotName)}`
         : 'Truck order: none (no trucks assigned)';
     } else if (kind === 'move') {
       line.text = `Move to ${place(target)}`;

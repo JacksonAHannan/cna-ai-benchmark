@@ -242,6 +242,19 @@ pub struct UnitOptions {
     pub options: Vec<MoveOption>,
 }
 
+/// Whether a recent event belongs in this side's observation. Supply and
+/// standing-order events name the side's own units or depots, so the other
+/// side must not read them through the observation history.
+fn event_visible_to(event: &Event, viewer: Side) -> bool {
+    match event {
+        Event::Supply { side, .. }
+        | Event::SupplyOrder { side, .. }
+        | Event::TruckOrder { side, .. }
+        | Event::SupplyCost { side, .. } => *side == viewer,
+        _ => true,
+    }
+}
+
 impl GameState {
     /// Compute a terrain grid window around the side's units plus its top-left
     /// origin in offset (row, col) coordinates, so observations send only the
@@ -322,15 +335,16 @@ impl GameState {
             }
         }
 
-        let recent_events = self
+        let mut recent_events: Vec<Event> = self
             .log
             .events
             .iter()
             .rev()
+            .filter(|event| event_visible_to(event, side))
             .take(12)
             .cloned()
-            .rev()
             .collect();
+        recent_events.reverse();
 
         let mut cinc = Vec::new();
         let mut air = Vec::new();

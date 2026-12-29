@@ -68,5 +68,6 @@ implemented.
   The engine's standing unit priority order is an abstraction: unlisted units go short, and depot
   reach is a truck-CP haul budget rather than a full route plan.
 - **Truck assignments**: truck points are an abstraction of the printed lorry counters. A side assigns
-  its weekly pool to formations or to a depot's route; a truck-reached unit beyond foot haul spends one
-  point, and an unassigned delivery reports `noTrucks` instead of using the pool automatically.
+  its weekly pool to formations (at most one point each) or to a depot's route; a truck-reached unit
+  beyond foot haul spends one point, and an unassigned delivery reports `noTrucks` instead of using the
+  pool automatically.

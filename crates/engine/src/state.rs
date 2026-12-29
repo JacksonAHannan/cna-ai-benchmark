@@ -299,6 +299,7 @@ impl GameState {
     /// supply phase.
     pub(crate) fn begin_week(&mut self) {
         self.withdraw_formations();
+        self.prune_truck_assignments();
         self.stage = 1;
         self.first_this_turn = self.roll_first();
         let (year, month) = self.current_month();
@@ -653,6 +654,42 @@ impl GameState {
             .unwrap_or(&[])
     }
 
+    /// Drop standing truck assignments whose target is gone: eliminated own
+    /// units and depots no longer owned. A pruned order is logged as a new
+    /// standing order so the record and live view stay in step with the state.
+    pub(crate) fn prune_truck_assignments(&mut self) {
+        let mut changed: Vec<(Side, Vec<TruckAssignment>)> = Vec::new();
+        for side in [Side::Allied, Side::Axis] {
+            let current = self.truck_assignments.get(&side).cloned().unwrap_or_default();
+            if current.is_empty() {
+                continue;
+            }
+            let kept: Vec<TruckAssignment> = current
+                .iter()
+                .filter(|assignment| match (assignment.unit, assignment.route) {
+                    (Some(id), None) => self
+                        .units
+                        .get(&id)
+                        .is_some_and(|u| u.side == side && !u.eliminated()),
+                    (None, Some(route)) => self.depots_of(side).contains(&route),
+                    _ => false,
+                })
+                .cloned()
+                .collect();
+            if kept != current {
+                changed.push((side, kept));
+            }
+        }
+        for (side, kept) in changed {
+            self.truck_assignments.insert(side, kept.clone());
+            self.log.push(Event::TruckOrder {
+                turn: self.turn,
+                side,
+                assignments: kept,
+            });
+        }
+    }
+
     /// One unit's draw for a supply phase, in supply points.
     fn supply_demand(&self, id: UnitId) -> (Hex, u32, String) {
         let unit = self.units.get(&id).unwrap();
@@ -738,15 +775,24 @@ impl GameState {
             let mut used_truck = false;
             let mut tried = false;
             let mut truck_blocked_with_stock = false;
-            for (i, &d) in depots.iter().enumerate() {
+            let mut candidates: Vec<(usize, bool)> = Vec::new();
+            for i in 0..depots.len() {
+                let d = depots[i];
                 let traced = hex == d || self.on_the_network_with(hex, d);
                 let haul = reach[i].get(&hex).copied();
                 let on_foot = haul.map(|cp| cp <= FOOT_HAUL_CP).unwrap_or(false);
                 if !traced && haul.is_none() {
                     continue;
                 }
+                candidates.push((i, !traced && !on_foot));
+            }
+            // A depot that reaches the unit on foot or over the network never
+            // costs a truck point; try those first so a route credit is kept
+            // for a unit that has no free depot.
+            candidates.sort_by_key(|(_, by_truck)| *by_truck);
+            for (i, by_truck) in candidates {
+                let d = depots[i];
                 tried = true;
-                let by_truck = !traced && !on_foot;
                 let stock = stocks.get(&d).copied().unwrap_or(0);
                 if by_truck {
                     let blocked = trucks == 0 || truck_credit(&credits, id, d).is_none();
@@ -1731,6 +1777,153 @@ mod tests {
     }
 
     #[test]
+    fn a_free_depot_is_preferred_before_spending_a_route_point() {
+        let mut map = Map::new_grid(1, 24);
+        map.fill_terrain(0..1, 0..24, crate::map::Terrain::Desert);
+        let near = map.add_depot(0, 0, Side::Allied, "A", 100);
+        let foot = map.add_depot(0, 6, Side::Allied, "B", 100);
+        let mut state = GameState::new(
+            Scenario {
+                id: "route-preference".to_string(),
+                name: "Route preference".to_string(),
+                turn_horizon: 3,
+                start_year: 1940,
+                start_month: 9,
+                map,
+                units: Vec::new(),
+                reinforcements: Vec::new(),
+                trucks: Vec::new(),
+                rules: CampaignRules::default(),
+            },
+            7,
+        );
+        state.units.clear();
+        for (id, name, col) in [(1, "First", 5), (2, "Second", 14)] {
+            let mut unit = Unit::new(
+                id,
+                name,
+                Side::Allied,
+                Nationality::British,
+                UnitType::Infantry,
+                4,
+                crate::unit::Organization::Brigade,
+                0,
+                near,
+            );
+            unit.hex = Some(Hex::from_offset(0, col));
+            state.units.insert(id, unit);
+        }
+        state.depot_stock.clear();
+        state.depot_stock.insert(near, 100);
+        state.depot_stock.insert(foot, 100);
+        state.trucks.insert(Side::Allied, 1);
+        state.supply_orders.insert(Side::Allied, vec![1, 2]);
+        state.truck_assignments.insert(
+            Side::Allied,
+            vec![TruckAssignment {
+                unit: None,
+                route: Some(near),
+                points: 1,
+            }],
+        );
+        state.turn = 2;
+        state.run_supply();
+        assert_eq!(state.units[&1].supply, SupplyStatus::InSupply);
+        assert_eq!(
+            state.units[&2].supply,
+            SupplyStatus::InSupply,
+            "First drew from the foot depot, leaving the route point for Second"
+        );
+        assert_eq!(state.trucks[&Side::Allied], 0);
+        assert!(
+            state.log.events.iter().any(|event| matches!(
+                event,
+                Event::Supply { unit, by_truck: true, .. } if *unit == 2
+            )),
+            "Second was the one supplied by truck"
+        );
+    }
+
+    #[test]
+    fn captured_depots_drop_their_standing_route_assignments() {
+        let (mut state, depot, first, _second) = allied_infantry_state(100);
+        state
+            .apply(
+                Side::Allied,
+                &crate::action::Action::TruckOrder {
+                    assignments: vec![
+                        TruckAssignment {
+                            unit: Some(first),
+                            route: None,
+                            points: 1,
+                        },
+                        TruckAssignment {
+                            unit: None,
+                            route: Some(depot),
+                            points: 1,
+                        },
+                    ],
+                },
+            )
+            .unwrap();
+        state.rules.open_theatre = true;
+        state.depot_owners.insert(depot, Side::Axis);
+        state.prune_truck_assignments();
+        assert_eq!(
+            state.truck_assignments(Side::Allied),
+            &[TruckAssignment {
+                unit: Some(first),
+                route: None,
+                points: 1,
+            }],
+            "the lost depot's route assignment is dropped, the live formation kept"
+        );
+        assert!(state.log.events.iter().any(|event| matches!(
+            event,
+            Event::TruckOrder { side: Side::Allied, assignments, .. } if assignments.len() == 1
+        )));
+    }
+
+    #[test]
+    fn observation_history_hides_the_other_sides_supply_and_truck_orders() {
+        let mut state = GameState::new(compass_scenario(), 3);
+        let enemy = state
+            .units
+            .values()
+            .find(|u| u.side == Side::Axis && !u.eliminated())
+            .unwrap()
+            .id;
+        state.log.push(Event::TruckOrder {
+            turn: state.turn,
+            side: Side::Axis,
+            assignments: vec![TruckAssignment {
+                unit: Some(enemy),
+                route: None,
+                points: 1,
+            }],
+        });
+        state.log.push(Event::SupplyOrder {
+            turn: state.turn,
+            side: Side::Axis,
+            units: vec![enemy],
+        });
+        let allied = state.observation(Side::Allied);
+        assert!(
+            !allied.recent_events.iter().any(|event| matches!(
+                event,
+                Event::TruckOrder { side: Side::Axis, .. }
+                    | Event::SupplyOrder { side: Side::Axis, .. }
+            )),
+            "the opponent's order events must not leak through recent_events"
+        );
+        let axis = state.observation(Side::Axis);
+        assert!(axis.recent_events.iter().any(|event| matches!(
+            event,
+            Event::TruckOrder { side: Side::Axis, .. }
+        )));
+    }
+
+    #[test]
     fn a_formation_assignment_is_used_before_a_route_assignment() {
         let (mut state, depot, first, second) = allied_infantry_state(100);
         let far = truck_only_hexes(&state, depot);
@@ -1816,7 +2009,6 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, crate::ActionErrorKind::UnknownUnit);
 
-        let pool = state.truck_pool_for(Side::Allied);
         let error = state
             .apply(
                 Side::Allied,
@@ -1824,6 +2016,26 @@ mod tests {
                     assignments: vec![TruckAssignment {
                         unit: Some(first),
                         route: None,
+                        points: 2,
+                    }],
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, crate::ActionErrorKind::InvalidAssignment);
+        assert!(
+            error.message.contains("at most one truck point"),
+            "formation error should explain the single point: {}",
+            error.message
+        );
+
+        let pool = state.truck_pool_for(Side::Allied);
+        let error = state
+            .apply(
+                Side::Allied,
+                &crate::action::Action::TruckOrder {
+                    assignments: vec![TruckAssignment {
+                        unit: None,
+                        route: Some(depot),
                         points: pool + 1,
                     }],
                 },

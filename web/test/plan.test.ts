@@ -112,6 +112,15 @@ test('truck orders show formation and route points in the plan', () => {
   assert.deepEqual(alias[0].assignments, [{ unit: 6, points: 1 }]);
   const single = readOrders('[{"type":"truckOrder","order":{"unit":6,"points":2}}]');
   assert.deepEqual(single[0].assignments, [{ unit: 6, points: 2 }]);
+  const loose = readOrders(
+    '[{"type":"truckOrder","assignments":[{"unitId":"6","points":"1"},{"depot":{"q":0,"r":0},"points":"2"}]}]',
+  );
+  assert.deepEqual(loose[0].assignments, [
+    { unit: 6, points: 1 },
+    { route: { q: 0, r: 0 }, points: 2 },
+  ]);
+  const topSingle = readOrders('[{"type":"trucks","unitId":7,"points":"1"}]');
+  assert.deepEqual(topSingle[0].assignments, [{ unit: 7, points: 1 }]);
 });
 
 test('a unit\'s orders are grouped, named and measured from where it stands', () => {

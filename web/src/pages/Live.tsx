@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
 import type { SeatUsage, Side, ThoughtPart, Unit } from '../types';
-import { SIDES, heldArea, markedPoints, weekOrders, weekStory, weekUpkeep, whereabouts, worldX, worldY } from '../campaign.ts';
+import { SIDES, describeTruckOrder, heldArea, markedPoints, weekOrders, weekStory, weekUpkeep, whereabouts, worldX, worldY } from '../campaign.ts';
 import type { Campaign, FrameUnit } from '../campaign.ts';
 import { messageOf, sendJson, useLiveGame, useReplay } from '../data.ts';
 import type { GameSource } from '../data.ts';
@@ -782,21 +782,15 @@ function LogPanel({ campaign, week, onPick, onClose }: { campaign: Campaign; wee
   };
   const truckOrder = (side: Side): string => {
     const facts = campaign.story.weeks[Math.min(week - 1, campaign.story.weeks.length - 1)]?.sides[side];
-    const assignments = facts?.truck_order ?? [];
+    const assignments = (facts?.truck_order ?? []).filter(
+      (assignment) => assignment.unit == null || fielded.has(assignment.unit),
+    );
     if (!assignments.length) return 'none';
-    return assignments
-      .map((assignment) => {
-        const trucks = `${assignment.points} ${assignment.points === 1 ? 'truck' : 'trucks'}`;
-        if (assignment.unit != null) {
-          return `${names.get(assignment.unit) ?? `unit ${assignment.unit}`} (${trucks})`;
-        }
-        if (assignment.route) {
-          const key = `${assignment.route.q},${assignment.route.r}`;
-          return `route from ${depotNames.get(key) ?? key} (${trucks})`;
-        }
-        return `unassigned (${trucks})`;
-      })
-      .join(', ');
+    return describeTruckOrder(
+      assignments,
+      (id) => names.get(id) ?? `unit ${id}`,
+      (route) => depotNames.get(`${route.q},${route.r}`) ?? `route ${route.q},${route.r}`,
+    );
   };
   const upkeep: [string, string][] = [];
   if (pasta.length) upkeep.push([`${plural(pasta.length, 'unit')} drew extra water for pasta`, pasta.join(', ')]);

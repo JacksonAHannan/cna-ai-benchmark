@@ -45,8 +45,9 @@ must be brought in line with this file.
   the standing **Truck Assignment** directs.
 - **Truck Assignment**: a side's standing allocation of weekly truck points (`Action::TruckOrder`) to
   formations (unit ids) or depot routes. A truck-delivered unit spends one point from its formation
-  assignment first, then from a route assignment for the depot feeding it. Assigned points cannot exceed
-  the weekly pool, and a unit with no covering assignment goes short with `noTrucks`.
+  assignment first, then from a route assignment for the depot feeding it. A formation can use at most one
+  point a week; extra points belong on a route. Assigned points cannot exceed the weekly pool, and a unit
+  with no covering assignment goes short with `noTrucks`.
 - **Fuel**: carried by mobile units and depots. Consumed by movement; **Evaporation** reduces it each turn.
 - **Water**: supply abstracted as water; **Italian** infantry carry a higher water demand to reflect the
   *pasta rule*.

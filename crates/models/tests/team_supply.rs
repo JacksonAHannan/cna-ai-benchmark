@@ -5,7 +5,7 @@
 use async_trait::async_trait;
 use cna_engine::{default_scenario, Action, ActionError, Event, GameState, Observation, Role, SupplyShortageReason};
 use cna_models::mock::MockAgent;
-use cna_models::{run_streaming_team, Agent, ModelError};
+use cna_models::{run_streaming, run_streaming_team, Agent, ModelError};
 use std::sync::Arc;
 
 fn mock_team() -> [Arc<dyn Agent>; 5] {
@@ -99,6 +99,32 @@ async fn team_roles_do_not_overwrite_the_cinc_supply_order() {
     assert!(
         no_order.is_empty(),
         "the CinC lists every live unit, so nobody should go short for lack of an order: {no_order:?}"
+    );
+}
+
+#[tokio::test]
+async fn mock_does_not_repeat_truck_orders_after_units_move() {
+    let mut scenario = default_scenario();
+    scenario.turn_horizon = 8;
+    let state = GameState::new(scenario, 7);
+    let result = run_streaming(
+        state,
+        Arc::new(MockAgent::new("mock-allied".to_string())),
+        Arc::new(MockAgent::new("mock-axis".to_string())),
+        |_ev, _st| {},
+        |_d| {},
+    )
+    .await;
+    let truck_orders = result
+        .decisions
+        .iter()
+        .flat_map(|decision| decision.accepted.iter())
+        .filter(|action| matches!(action, Action::TruckOrder { .. }))
+        .count();
+    assert!(truck_orders > 0, "the mock should still issue a truck order");
+    assert!(
+        truck_orders <= 20,
+        "the mock should not reissue truck orders whenever units move ({truck_orders} in 8 turns)"
     );
 }
 

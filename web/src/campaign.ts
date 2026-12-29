@@ -368,11 +368,14 @@ function orderText(campaign: Campaign, action: RecordAction, names: Map<number, 
         : 'Cleared the supply order (all units go short)';
     }
     case 'truckOrder': {
-      const parts = (action.assignments ?? []).map((assignment) =>
-        truckAssignmentText(campaign, assignment, names),
+      const assignments = action.assignments ?? [];
+      const parts = describeTruckOrder(
+        assignments,
+        (id) => names.get(id) ?? `unit ${id}`,
+        (route) => depotNameOf(campaign, route),
       );
-      return parts.length
-        ? `Truck order: ${parts.join(', ')}`
+      return parts
+        ? `Truck order: ${parts}`
         : 'Cleared the truck order (no trucks assigned)';
     }
     case 'airRecon':
@@ -405,23 +408,26 @@ export function weekOrders(campaign: Campaign, week: number): OrderRow[] {
   return rows;
 }
 
-function truckAssignmentText(
-  campaign: Campaign,
-  assignment: TruckAssignment,
-  names: Map<number, string>,
+export function depotNameOf(campaign: Campaign, route: Hex): string {
+  const depot = campaign.scene.depots.find(
+    (d) => d.hex.q === route.q && d.hex.r === route.r,
+  );
+  return depot?.name ?? `hex ${route.q},${route.r}`;
+}
+
+export function describeTruckOrder(
+  assignments: TruckAssignment[],
+  nameOf: (id: number) => string,
+  depotName: (route: Hex) => string,
 ): string {
-  const trucks = `${assignment.points} ${assignment.points === 1 ? 'truck' : 'trucks'}`;
-  if (assignment.unit != null) {
-    return `${names.get(assignment.unit) ?? `Unit ${assignment.unit}`} (${trucks})`;
-  }
-  const route = assignment.route;
-  if (route) {
-    const depot = campaign.scene.depots.find(
-      (d) => d.hex.q === route.q && d.hex.r === route.r,
-    );
-    return `route from ${depot?.name ?? `hex ${route.q},${route.r}`} (${trucks})`;
-  }
-  return `unassigned (${trucks})`;
+  return assignments
+    .map((assignment) => {
+      const trucks = `${assignment.points} ${assignment.points === 1 ? 'truck' : 'trucks'}`;
+      if (assignment.unit != null) return `${nameOf(assignment.unit)} (${trucks})`;
+      if (assignment.route) return `route from ${depotName(assignment.route)} (${trucks})`;
+      return `unassigned (${trucks})`;
+    })
+    .join(', ');
 }
 
 export interface ShortageRow {

@@ -379,6 +379,7 @@ impl GameState {
                 });
             }
         }
+        self.prune_truck_assignments();
     }
 
     /// Where an arrival can stand: its entry hex, or the nearest free ground that
