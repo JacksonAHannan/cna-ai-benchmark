@@ -63,20 +63,58 @@ test('supply orders and shortages appear in the weekly views', () => {
     turns: 2,
     winner: null,
     decisions: [
-      { turn: 1, side: 'Axis', accepted: [{ type: 'supplyOrder', units: [1] }], ended_turn: true },
+      {
+        turn: 1,
+        side: 'Axis',
+        accepted: [
+          { type: 'supplyOrder', units: [1] },
+          { type: 'truckOrder', assignments: [{ unit: 1, points: 1 }] },
+        ],
+        ended_turn: true,
+      },
       { turn: 2, side: 'Axis', ended_turn: true },
     ],
     events: [
       { type: 'supply', turn: 2, side: 'Axis', unit: 1, name: 'Ariete', status: 'outOfSupply', reason: 'noStock', demand: 6 },
+      { type: 'supply', turn: 2, side: 'Axis', unit: 2, name: '7th Armoured', status: 'inSupply', by_truck: true },
       { type: 'supplyCost', turn: 2, side: 'Axis', unit: 1, name: 'Ariete', water_lost: 1, strength_lost: 1 },
     ],
   };
   const c = buildCampaign(scene, withSupply);
   assert.deepEqual(c.story.weeks[0].sides.Axis.supply_order, [1]);
   assert.deepEqual(c.story.weeks[1].sides.Axis.supply_order, [1], 'standing order lasts until replaced');
+  assert.deepEqual(c.story.weeks[1].sides.Axis.truck_order, [{ unit: 1, points: 1 }]);
   assert.equal(weekOrders(c, 1)[0].text, 'Supply order: Ariete');
-  assert.deepEqual(weekUpkeep(c, 2).shortages, [
+  assert.equal(weekOrders(c, 1)[1].text, 'Truck order: Ariete (1 truck)');
+  const upkeep = weekUpkeep(c, 2);
+  assert.deepEqual(upkeep.shortages, [
     { name: 'Ariete', reason: 'no stock', demand: 6, waterLost: 1, strengthLost: 1 },
+  ]);
+  assert.deepEqual(upkeep.trucked, ['7th Armoured']);
+});
+
+test('a route truck assignment names the depot in the weekly view', () => {
+  const withDepot = { ...scene, depots: [{ hex: { q: 0, r: 0 }, name: 'Tobruk', side: 'Axis' as const, capacity: 100 }] };
+  const record: RecordFile = {
+    horizon: 10,
+    turns: 1,
+    winner: null,
+    decisions: [
+      {
+        turn: 1,
+        side: 'Axis',
+        accepted: [
+          { type: 'truckOrder', assignments: [{ route: { q: 0, r: 0 }, points: 2 }] },
+        ],
+        ended_turn: true,
+      },
+    ],
+    events: [],
+  };
+  const c = buildCampaign(withDepot, record);
+  assert.equal(weekOrders(c, 1)[0].text, 'Truck order: route from Tobruk (2 trucks)');
+  assert.deepEqual(c.story.weeks[0].sides.Axis.truck_order, [
+    { route: { q: 0, r: 0 }, points: 2 },
   ]);
 });
 

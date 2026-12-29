@@ -15,7 +15,7 @@ const events: DigestEvent[] = [
   { type: 'evaporation', turn: 7, side: 'Allied', amount: 14, rate_percent: 9 },
   { type: 'supply', turn: 7, side: 'Axis', name: 'Pavia', status: 'outOfSupply', reason: 'noOrder', demand: 4 },
   { type: 'supplyCost', turn: 7, side: 'Axis', name: 'Pavia', water_lost: 1, strength_lost: 1 },
-  { type: 'supply', turn: 7, side: 'Allied', name: '7th Armoured', status: 'inSupply' },
+  { type: 'supply', turn: 7, side: 'Allied', name: '7th Armoured', status: 'inSupply', by_truck: true },
   { type: 'elimination', turn: 7, name: 'WDF 7th Medium Arty' },
   { type: 'pasta', turn: 7, unit: 6, note: 'extra water demand' },
   // Different turn: must not leak into week 7.
@@ -34,6 +34,7 @@ test('a digest keeps the numbers a summary would round away', () => {
   assert.deepEqual(digest.shortageUnits, ['Pavia (noOrder)']);
   assert.equal(digest.supplyWaterLost, 1);
   assert.equal(digest.supplyStrengthLost, 1);
+  assert.equal(digest.trucksUsed, 1);
   assert.deepEqual(digest.eliminated, ['WDF 7th Medium Arty']);
   assert.equal(digest.pastaDraws, 1);
 });
@@ -48,6 +49,7 @@ test('the rendered line is readable and quotable', () => {
   assert.match(line, /shortage reasons 1 \(noOrder 1\) unit-reports/);
   assert.match(line, /shortages Pavia \(noOrder\)/);
   assert.match(line, /supply cost water 1 strength 1/);
+  assert.match(line, /trucks used 1/);
   assert.match(line, /eliminated WDF 7th Medium Arty/);
   assert.doesNotMatch(line, /999/, 'events from another week must not leak in');
 });

@@ -7,7 +7,7 @@
 
 use crate::adapter::{Agent, ModelError};
 use async_trait::async_trait;
-use cna_engine::{Action, ActionError, Hex, Observation, Terrain, UnitId, UnitType};
+use cna_engine::{Action, ActionError, Hex, Observation, Terrain, TruckAssignment, UnitId, UnitType};
 use parking_lot::Mutex;
 use std::collections::HashSet;
 
@@ -92,6 +92,50 @@ fn decide(obs: &Observation, failed: &HashSet<(UnitId, Hex)>) -> Action {
         own_ids.sort_unstable();
         if obs.supply.orders != own_ids {
             return Action::SupplyOrder { units: own_ids };
+        }
+        // Assign the weekly truck points to the furthest formations first, so
+        // truck-only units get a point without the mock touching the route
+        // assignments. Geometry does not depend on the current assignments,
+        // so the order is stable from one call to the next.
+        let mut by_distance: Vec<(i32, UnitId)> = own
+            .iter()
+            .map(|unit| {
+                let distance = unit
+                    .hex
+                    .map(|hex| {
+                        obs.supply
+                            .depots
+                            .iter()
+                            .map(|depot| hex.distance(depot.hex))
+                            .min()
+                            .unwrap_or(0)
+                    })
+                    .unwrap_or(0);
+                (-distance, unit.id)
+            })
+            .collect();
+        by_distance.sort_unstable();
+        let wanted: Vec<TruckAssignment> = by_distance
+            .into_iter()
+            .take(obs.supply.trucks_weekly as usize)
+            .map(|(_, id)| TruckAssignment {
+                unit: Some(id),
+                route: None,
+                points: 1,
+            })
+            .collect();
+        let current: Vec<(Option<UnitId>, Option<Hex>, u32)> = obs
+            .supply
+            .truck_assignments
+            .iter()
+            .map(|a| (a.unit, a.route, a.points))
+            .collect();
+        let wanted_plain: Vec<(Option<UnitId>, Option<Hex>, u32)> = wanted
+            .iter()
+            .map(|a| (a.unit, a.route, a.points))
+            .collect();
+        if current != wanted_plain {
+            return Action::TruckOrder { assignments: wanted };
         }
     }
 

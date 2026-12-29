@@ -622,6 +622,7 @@ fn action_type(action: &cna_engine::Action) -> String {
         cna_engine::Action::Bomb { .. } => "bomb",
         cna_engine::Action::SetPlan { .. } => "plan",
         cna_engine::Action::SupplyOrder { .. } => "supplyOrder",
+        cna_engine::Action::TruckOrder { .. } => "truckOrder",
         cna_engine::Action::Pass { .. } => "pass",
         cna_engine::Action::EndTurn { .. } => "endTurn",
     }
@@ -655,8 +656,16 @@ fn summarise(
     }
     let mut shortages: std::collections::BTreeMap<String, u32> = Default::default();
     let mut supply_cost = (0u32, 0u32);
+    let mut trucks_used = 0u32;
     for event in events {
         match event {
+            Event::Supply {
+                side: event_side,
+                by_truck: true,
+                ..
+            } if *event_side == side => {
+                trucks_used += 1;
+            }
             Event::Supply {
                 side: event_side,
                 status,
@@ -686,6 +695,7 @@ fn summarise(
         shortages: shortages.into_iter().collect(),
         water_lost: supply_cost.0,
         strength_lost: supply_cost.1,
+        trucks_used,
     };
     outcome_summary(
         winner,
@@ -706,7 +716,7 @@ on one line with no unescaped quotes or newlines.";
 /// Appended to the prompt when a model answered with an empty plan.
 const EMPTY_PLAN_NUDGE: &str = "Your previous reply was an empty JSON array and the turn was not taken. \
 Return 3 to 8 actions as a JSON array, ending with {\"type\":\"endTurn\"}; include a \
-supplyOrder alongside them when your supply priority changes. Use the move menu rather than \
+supplyOrder or truckOrder alongside them when your supply orders change. Use the move menu rather than \
 inventing paths.";
 
 /// The five staff roles in play order.
@@ -773,9 +783,9 @@ fn controlled_units(action: &Action) -> Vec<UnitId> {
         }
         Action::AirRecon { squadron, .. } | Action::Bomb { squadron, .. } => vec![*squadron],
         Action::SetPlan { unit, .. } => vec![*unit],
-        // A supply order is a side-level standing order, checked by role in the
-        // team loop (only the CinC may send it).
-        Action::SupplyOrder { .. } => vec![],
+        // Supply and truck orders are side-level standing orders, checked by
+        // role in the team loop (only the CinC may send them).
+        Action::SupplyOrder { .. } | Action::TruckOrder { .. } => vec![],
         Action::Pass | Action::EndTurn => vec![],
     }
 }
@@ -845,7 +855,10 @@ pub async fn run_streaming_team(
                     }
                     // Role-control check: a role may only command its own units;
                     // the side's standing supply order belongs to the CinC alone.
-                    let controls = if matches!(action, Action::SupplyOrder { .. }) {
+                    let controls = if matches!(
+                        action,
+                        Action::SupplyOrder { .. } | Action::TruckOrder { .. }
+                    ) {
                         role.sets_supply_order()
                     } else {
                         controlled_units(action).iter().all(|&u| {
@@ -864,6 +877,8 @@ pub async fn run_streaming_team(
                         }
                         let error = if matches!(action, Action::SupplyOrder { .. }) {
                             "only the CinC may set the supply order".to_string()
+                        } else if matches!(action, Action::TruckOrder { .. }) {
+                            "only the CinC may set the truck order".to_string()
                         } else {
                             format!("not {role:?}'s to command")
                         };

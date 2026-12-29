@@ -602,8 +602,12 @@ pub fn render_event(event: &Event) -> Option<MemoryEvent> {
             status,
             reason,
             demand,
+            by_truck,
         } => {
             let mut text = format!("Game-Turn {turn}: {name} (unit {unit}) is {status}");
+            if *by_truck {
+                text.push_str(" by truck");
+            }
             if let Some(reason) = reason {
                 text.push_str(&format!(" ({reason}, needed {demand} supply points)"));
             }
@@ -618,6 +622,19 @@ pub fn render_event(event: &Event) -> Option<MemoryEvent> {
             Some(*turn),
             Some(side.to_string()),
             format!("Game-Turn {turn}: {side} supply order priority {units:?}"),
+        ),
+        Event::TruckOrder {
+            turn,
+            side,
+            assignments,
+        } => (
+            "truck-order",
+            Some(*turn),
+            Some(side.to_string()),
+            format!(
+                "Game-Turn {turn}: {side} truck assignments {}",
+                render_truck_assignments(assignments)
+            ),
         ),
         Event::SupplyCost {
             turn,
@@ -751,6 +768,16 @@ fn entities_of(event: &Event) -> Vec<String> {
         | Event::SupplyCost { unit: u, .. }
         | Event::Pasta { unit: u, .. } => out.push(unit(*u)),
         Event::SupplyOrder { units, .. } => out.extend(units.iter().map(|u| unit(*u))),
+        Event::TruckOrder { assignments, .. } => {
+            for assignment in assignments {
+                if let Some(u) = assignment.unit {
+                    out.push(unit(u));
+                }
+                if let Some(route) = assignment.route {
+                    out.push(hex(route));
+                }
+            }
+        }
         Event::AirRecon { squadron, target, .. } => out.extend([unit(*squadron), hex(*target)]),
         Event::Bomb { squadron, target, .. } => out.extend([unit(*squadron), hex(*target)]),
         Event::AirSupport { squadron, target, .. } => out.extend([unit(*squadron), hex(*target)]),
@@ -771,6 +798,16 @@ fn entities_of(event: &Event) -> Vec<String> {
             Action::SupplyOrder { units } => {
                 out.extend(units.iter().map(|u| unit(*u)));
             }
+            Action::TruckOrder { assignments } => {
+                for assignment in assignments {
+                    if let Some(u) = assignment.unit {
+                        out.push(unit(u));
+                    }
+                    if let Some(route) = assignment.route {
+                        out.push(hex(route));
+                    }
+                }
+            }
             _ => {}
         },
         _ => {}
@@ -788,7 +825,13 @@ fn render_action(action: &Action) -> String {
         },
         Action::SupplyOrder { units } => {
             format!("a supply order with priority {units:?}")
-        },
+        }
+        Action::TruckOrder { assignments } => {
+            format!(
+                "a truck order with assignments {}",
+                render_truck_assignments(assignments)
+            )
+        }
         Action::Move { unit, path } => match path.last() {
             Some(hex) => format!("a move by unit {unit} to {}", render_hex(*hex)),
             None => format!("a move by unit {unit} with no path"),
@@ -821,6 +864,25 @@ fn render_action(action: &Action) -> String {
 
 fn render_hex(hex: Hex) -> String {
     format!("hex({},{})", hex.q, hex.r)
+}
+
+fn render_truck_assignments(assignments: &[cna_engine::TruckAssignment]) -> String {
+    let parts: Vec<String> = assignments
+        .iter()
+        .map(|assignment| {
+            let target = match (assignment.unit, assignment.route) {
+                (Some(unit), None) => format!("unit {unit}"),
+                (None, Some(route)) => format!("route from {}", render_hex(route)),
+                _ => "invalid target".to_string(),
+            };
+            format!("{target} x{}", assignment.points)
+        })
+        .collect();
+    if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join(", ")
+    }
 }
 
 fn render_reason(reason: cna_engine::VictoryReason) -> &'static str {
@@ -858,6 +920,7 @@ fn event_belongs_to(event: &Event, side: Side, state: &GameState) -> bool {
         | Event::PhaseStart { side: s, .. }
         | Event::Supply { side: s, .. }
         | Event::SupplyOrder { side: s, .. }
+        | Event::TruckOrder { side: s, .. }
         | Event::SupplyCost { side: s, .. }
         | Event::Evaporation { side: s, .. }
         | Event::Elimination { side: s, .. }
@@ -925,6 +988,7 @@ struct TurnDigest {
     shortage_units: Vec<String>,
     supply_water_lost: u32,
     supply_strength_lost: u32,
+    trucks_used: u32,
     pasta: u32,
     eliminated: Vec<String>,
 }
@@ -943,6 +1007,7 @@ impl TurnDigest {
             Evaporation { side, amount, .. } => {
                 *self.evaporated.entry(side.to_string()).or_default() += amount;
             }
+            Supply { by_truck: true, .. } => self.trucks_used += 1,
             Supply {
                 side,
                 name,
@@ -1011,6 +1076,9 @@ impl TurnDigest {
                 "supply cost water {} strength {}",
                 self.supply_water_lost, self.supply_strength_lost
             ));
+        }
+        if self.trucks_used > 0 {
+            parts.push(format!("trucks used {}", self.trucks_used));
         }
         if self.pasta > 0 {
             parts.push(format!("pasta water {}", self.pasta));
@@ -1246,6 +1314,7 @@ pub struct SupplySummary {
     pub shortages: Vec<(String, u32)>,
     pub water_lost: u32,
     pub strength_lost: u32,
+    pub trucks_used: u32,
 }
 
 pub fn outcome_summary(
@@ -1289,6 +1358,9 @@ pub fn outcome_summary(
             " Supply cost: {} water, {} strength.",
             supply.water_lost, supply.strength_lost
         ));
+    }
+    if supply.trucks_used > 0 {
+        line.push_str(&format!(" Trucks used: {}.", supply.trucks_used));
     }
     line
 }
@@ -1512,6 +1584,7 @@ mod tests {
             status: "outOfSupply".to_string(),
             reason: Some(SupplyShortageReason::NoOrder),
             demand: 5,
+            by_truck: false,
         });
         digest.observe(&Event::SupplyCost {
             turn: 3,
@@ -1540,6 +1613,7 @@ mod tests {
                 shortages: vec![("noOrder".to_string(), 2), ("noStock".to_string(), 1)],
                 water_lost: 3,
                 strength_lost: 2,
+                trucks_used: 4,
             },
         );
         assert!(
@@ -1547,6 +1621,7 @@ mod tests {
             "{line}"
         );
         assert!(line.contains("Supply cost: 3 water, 2 strength."), "{line}");
+        assert!(line.contains("Trucks used: 4."), "{line}");
     }
 
     #[test]
@@ -1559,10 +1634,48 @@ mod tests {
             status: "outOfSupply".to_string(),
             reason: Some(SupplyShortageReason::NoTrucks),
             demand: 4,
+            by_truck: false,
         };
         let row = render_event(&event).expect("rendered");
         assert!(row.text.contains("Ariete"), "{}", row.text);
         assert!(row.text.contains("no trucks"), "{}", row.text);
         assert!(row.text.contains("needed 4 supply points"), "{}", row.text);
+    }
+
+    #[test]
+    fn turn_digest_counts_truck_deliveries_and_renders_truck_orders() {
+        let mut digest = TurnDigest::default();
+        digest.observe(&Event::Supply {
+            turn: 3,
+            side: Side::Allied,
+            unit: 7,
+            name: "7th Armoured".to_string(),
+            status: "inSupply".to_string(),
+            reason: None,
+            demand: 0,
+            by_truck: true,
+        });
+        let line = digest.render(3);
+        assert!(line.contains("trucks used 1"), "{line}");
+
+        let event = Event::TruckOrder {
+            turn: 3,
+            side: Side::Allied,
+            assignments: vec![
+                cna_engine::TruckAssignment {
+                    unit: Some(3),
+                    route: None,
+                    points: 1,
+                },
+                cna_engine::TruckAssignment {
+                    unit: None,
+                    route: Some(Hex { q: 2, r: 14 }),
+                    points: 2,
+                },
+            ],
+        };
+        let row = render_event(&event).expect("rendered");
+        assert!(row.text.contains("unit 3 x1"), "{}", row.text);
+        assert!(row.text.contains("route from hex(2,14) x2"), "{}", row.text);
     }
 }

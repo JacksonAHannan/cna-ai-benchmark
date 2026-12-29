@@ -133,7 +133,7 @@ async fn a_tampered_record_is_refused() {
 }
 
 #[tokio::test]
-async fn a_supply_order_replays_and_stands_into_the_next_week() {
+async fn supply_and_truck_orders_replay_and_stand_into_the_next_week() {
     let mut scenario = default_scenario();
     scenario.turn_horizon = 2;
     let state = GameState::new(scenario, 7);
@@ -144,9 +144,16 @@ async fn a_supply_order_replays_and_stands_into_the_next_week() {
         .map(|u| u.id)
         .collect();
     ids.sort_unstable();
+    let truck = Action::TruckOrder {
+        assignments: vec![cna_engine::TruckAssignment {
+            unit: Some(ids[0]),
+            route: None,
+            points: 1,
+        }],
+    };
     let allied = scripted(
         "ordered",
-        vec![vec![Action::SupplyOrder { units: ids }, Action::EndTurn]],
+        vec![vec![Action::SupplyOrder { units: ids }, truck, Action::EndTurn]],
     );
     let axis = scripted("passer", vec![vec![Action::EndTurn]]);
     let result = run_streaming(state, allied, axis, |_e, _s| {}, |_d| {}).await;
@@ -155,7 +162,11 @@ async fn a_supply_order_replays_and_stands_into_the_next_week() {
         event,
         cna_engine::Event::SupplyOrder { side: Side::Allied, .. }
     )));
-    let replayed = cna_models::replay(&record, |_| {}).expect("supply orders replay");
+    assert!(record.events.iter().any(|event| matches!(
+        event,
+        cna_engine::Event::TruckOrder { side: Side::Allied, .. }
+    )));
+    let replayed = cna_models::replay(&record, |_| {}).expect("supply and truck orders replay");
     assert_eq!(
         serde_json::to_value(&replayed.events).unwrap(),
         serde_json::to_value(&record.events).unwrap()

@@ -40,6 +40,25 @@ async fn team_roles_do_not_overwrite_the_cinc_supply_order() {
             .all(|role| *role == Some(Role::CinC)),
         "only the CinC may set a supply order: {supply_orders:?}"
     );
+    let truck_orders: Vec<Option<Role>> = result
+        .decisions
+        .iter()
+        .flat_map(|decision| {
+            decision
+                .accepted
+                .iter()
+                .filter(|action| matches!(action, Action::TruckOrder { .. }))
+                .map(move |_| decision.role)
+        })
+        .collect();
+    assert!(
+        !truck_orders.is_empty(),
+        "the CinC should issue a truck order"
+    );
+    assert!(
+        truck_orders.iter().all(|role| *role == Some(Role::CinC)),
+        "only the CinC may set a truck order: {truck_orders:?}"
+    );
 
     let refused_orders = result
         .decisions
@@ -123,7 +142,11 @@ async fn non_cinc_roles_are_refused_the_supply_order() {
         fixed("cinc", vec![Action::Pass]),
         fixed(
             "logistics",
-            vec![Action::SupplyOrder { units: vec![] }, Action::EndTurn],
+            vec![
+                Action::SupplyOrder { units: vec![] },
+                Action::TruckOrder { assignments: vec![] },
+                Action::EndTurn,
+            ],
         ),
         fixed("air", vec![Action::Pass]),
         fixed("front", vec![Action::Pass]),
@@ -131,23 +154,30 @@ async fn non_cinc_roles_are_refused_the_supply_order() {
     ];
     let axis: [Arc<dyn Agent>; 5] = std::array::from_fn(|_| fixed("axis", vec![Action::EndTurn]));
     let result = run_streaming_team(state, allied, axis, |_ev, _st| {}, |_d| {}).await;
-    let refused = result
+    let refused: Vec<_> = result
         .decisions
         .iter()
         .filter(|decision| decision.role == Some(Role::Logistics))
         .flat_map(|decision| decision.rejected.iter())
-        .find(|rejected| rejected.code.as_deref() == Some("NotControlled"))
-        .expect("Logistics supplyOrder should be refused");
+        .filter(|rejected| rejected.code.as_deref() == Some("NotControlled"))
+        .collect();
     assert!(
-        refused.error.contains("CinC"),
-        "refusal should name the CinC: {}",
-        refused.error
+        refused.iter().any(|rejected| rejected.error.contains("supply order")),
+        "Logistics supplyOrder should be refused: {refused:?}"
+    );
+    assert!(
+        refused.iter().any(|rejected| rejected.error.contains("truck order")),
+        "Logistics truckOrder should be refused: {refused:?}"
+    );
+    assert!(
+        refused.iter().all(|rejected| rejected.error.contains("CinC")),
+        "refusals should name the CinC: {refused:?}"
     );
     assert!(
         !result
             .events
             .iter()
-            .any(|event| matches!(event, Event::SupplyOrder { .. })),
+            .any(|event| matches!(event, Event::SupplyOrder { .. } | Event::TruckOrder { .. })),
         "a refused order must not change the standing order"
     );
 }

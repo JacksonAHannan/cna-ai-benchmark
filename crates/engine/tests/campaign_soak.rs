@@ -3,7 +3,7 @@
 //! no month that silently stops delivering convoys, no side that quietly starves
 //! to immobility halfway down the map.
 
-use cna_engine::action::Action;
+use cna_engine::action::{Action, TruckAssignment};
 use cna_engine::fog::Observation;
 use cna_engine::scenario::{campaign_rommel_scenario, campaign_scenario, Scenario};
 use cna_engine::side::Side;
@@ -50,6 +50,32 @@ fn runs_to_the_last_turn(scenario: Scenario, turns: u32) {
             state
                 .apply(side, &Action::SupplyOrder { units: own_ids })
                 .expect("supplyOrder is always legal for own units");
+        }
+        let obs = state.observation(side);
+        if obs.supply.trucks_weekly > 0 {
+            if let Some(depot) = obs.supply.depots.first() {
+                let current = obs.supply.truck_assignments.first();
+                let matches = obs.supply.truck_assignments.len() == 1
+                    && current.is_some_and(|a| {
+                        a.unit.is_none()
+                            && a.route == Some(depot.hex)
+                            && a.points == obs.supply.trucks_weekly
+                    });
+                if !matches {
+                    state
+                        .apply(
+                            side,
+                            &Action::TruckOrder {
+                                assignments: vec![TruckAssignment {
+                                    unit: None,
+                                    route: Some(depot.hex),
+                                    points: obs.supply.trucks_weekly,
+                                }],
+                            },
+                        )
+                        .expect("a route truck order is always legal for an owned depot");
+                }
+            }
         }
         let obs = state.observation(side);
         let (fed, all) = fed_units(&obs);

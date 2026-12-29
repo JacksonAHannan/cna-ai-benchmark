@@ -1,6 +1,6 @@
 // Turns a game's board and record into one frame per week, so that playing,
 // scrubbing and drawing are all just a matter of picking an index.
-import type { Event, Hex, Side, Unit } from './types';
+import type { Event, Hex, Side, TruckAssignment, Unit } from './types';
 import { applyEvent, buildStory, placeNames, refusalReason, splitError, supplyReasonText } from './story.ts';
 import type { BroadcastUnit, RecordAction, RecordDecision, RecordFile, Scene, Story } from './story.ts';
 import { buildTurningPoints } from './turning-points.ts';
@@ -367,6 +367,14 @@ function orderText(campaign: Campaign, action: RecordAction, names: Map<number, 
         ? `Supply order: ${priority.join(' → ')}`
         : 'Cleared the supply order (all units go short)';
     }
+    case 'truckOrder': {
+      const parts = (action.assignments ?? []).map((assignment) =>
+        truckAssignmentText(campaign, assignment, names),
+      );
+      return parts.length
+        ? `Truck order: ${parts.join(', ')}`
+        : 'Cleared the truck order (no trucks assigned)';
+    }
     case 'airRecon':
       return `${name} scouts ${target ?? 'ahead'}`;
     case 'bomb':
@@ -397,6 +405,25 @@ export function weekOrders(campaign: Campaign, week: number): OrderRow[] {
   return rows;
 }
 
+function truckAssignmentText(
+  campaign: Campaign,
+  assignment: TruckAssignment,
+  names: Map<number, string>,
+): string {
+  const trucks = `${assignment.points} ${assignment.points === 1 ? 'truck' : 'trucks'}`;
+  if (assignment.unit != null) {
+    return `${names.get(assignment.unit) ?? `Unit ${assignment.unit}`} (${trucks})`;
+  }
+  const route = assignment.route;
+  if (route) {
+    const depot = campaign.scene.depots.find(
+      (d) => d.hex.q === route.q && d.hex.r === route.r,
+    );
+    return `route from ${depot?.name ?? `hex ${route.q},${route.r}`} (${trucks})`;
+  }
+  return `unassigned (${trucks})`;
+}
+
 export interface ShortageRow {
   name: string;
   reason: string;
@@ -410,15 +437,21 @@ export interface Upkeep {
   evaporation: { subject: string; amount: number }[];
   cut: string[];
   shortages: ShortageRow[];
+  /** Units whose supply was delivered by spending a truck point this week. */
+  trucked: string[];
   convoy: number;
 }
 
 export function weekUpkeep(campaign: Campaign, week: number): Upkeep {
   const events = (campaign.record.events ?? []).filter((e) => e.turn === week);
   const shortages = new Map<string, ShortageRow>();
+  const trucked: string[] = [];
   const keyOf = (event: { unit?: number; name?: string }): string =>
     event.unit != null ? `unit:${event.unit}` : `name:${event.name ?? '?'}`;
   for (const event of events) {
+    if (event.type === 'supply' && event.by_truck) {
+      trucked.push(event.name ?? `unit ${event.unit}`);
+    }
     if (event.type === 'supply' && String(event.status ?? '').toLowerCase() === 'outofsupply') {
       shortages.set(keyOf(event), {
         name: event.name ?? 'A unit',
@@ -448,6 +481,7 @@ export function weekUpkeep(campaign: Campaign, week: number): Upkeep {
       .map((e) => ({ subject: e.subject ?? 'Stores', amount: e.amount ?? 0 })),
     cut: (campaign.frames[week]?.units ?? []).filter((u) => u.cutSince != null).map((u) => u.name),
     shortages: [...shortages.values()],
+    trucked,
     convoy: events.filter((e) => e.type === 'convoy').reduce((sum, e) => sum + (e.tons ?? 0), 0),
   };
 }

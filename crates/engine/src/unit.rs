@@ -57,7 +57,7 @@ pub enum SupplyShortageReason {
     NoOrder,
     /// A reachable depot did not have enough stock for the unit's draw.
     NoStock,
-    /// A depot was in range only by truck, and no truck points were left.
+    /// A depot was in range only by truck, and no assigned truck point was left.
     NoTrucks,
     /// No owned depot could reach the unit within the haul budget or road net.
     OutOfReach,

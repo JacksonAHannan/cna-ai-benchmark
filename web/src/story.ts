@@ -13,7 +13,7 @@
 // are joined per week, so the scoreboard and the commentary are the same cut of
 // the same game the map is drawing.
 
-import type { DepotView, Event, GameMap, Hex, Side, Unit } from './types';
+import type { DepotView, Event, GameMap, Hex, Side, TruckAssignment, Unit } from './types';
 
 /** The engine's error codes, in the words a viewer needs. */
 export const REFUSAL_REASONS: Record<string, string> = {
@@ -46,6 +46,7 @@ export const REFUSAL_REASONS: Record<string, string> = {
   AlreadyAttacked: 'that unit had already attacked',
   CannotRetreat: 'it had nowhere to retreat to',
   Engaged: 'the unit was engaged',
+  InvalidAssignment: 'that truck assignment was not valid',
 };
 
 /**
@@ -76,6 +77,8 @@ export interface RecordAction {
   unit?: number;
   /** `supplyOrder`: the standing priority list, highest first. */
   units?: number[];
+  /** `truckOrder`: standing points assigned to formations or depot routes. */
+  assignments?: TruckAssignment[];
   attacker?: number;
   /** A unit id for `attack`, a hex for `airRecon`/`bomb`. */
   target?: number | Hex;
@@ -449,6 +452,8 @@ export interface SideWeek {
   outOfSupply: number;
   /** Standing supply priority list after this week's accepted orders. */
   supply_order: number[];
+  /** Standing truck assignments after this week's accepted orders. */
+  truck_order: TruckAssignment[];
   /** Accepted `plan` actions: standing intents the side chose to declare. */
   plans: number;
   moves: number;
@@ -514,6 +519,7 @@ export function buildStory(record: RecordFile, scene: Scene): Story {
   const opening = objectiveControl(scene, units, places);
   const snapshots: Map<number, BroadcastUnit>[] = [];
   const supplyOrders: Record<Side, number[]> = { Allied: [], Axis: [] };
+  const truckOrders: Record<Side, TruckAssignment[]> = { Allied: [], Axis: [] };
   const byTurn = new Map<number, Event[]>();
   for (const event of record?.events ?? []) {
     if (event.turn == null) continue;
@@ -534,6 +540,7 @@ export function buildStory(record: RecordFile, scene: Scene): Story {
       const refused: RejectedAction[] = decisions.flatMap((d) => d.rejected ?? []);
       for (const action of accepted) {
         if (action.type === 'supplyOrder') supplyOrders[side] = [...(action.units ?? [])];
+        if (action.type === 'truckOrder') truckOrders[side] = [...(action.assignments ?? [])];
       }
       sides[side] = {
         units: mine.length,
@@ -541,6 +548,7 @@ export function buildStory(record: RecordFile, scene: Scene): Story {
         inSupply: mine.filter((unit) => String(unit.supply).toLowerCase() === 'insupply').length,
         outOfSupply: mine.filter((unit) => String(unit.supply).toLowerCase() === 'outofsupply').length,
         supply_order: [...supplyOrders[side]],
+        truck_order: [...truckOrders[side]],
         plans: accepted.filter((a) => a.type === 'plan').length,
         moves: accepted.filter((a) => a.type === 'move').length,
         attacks: accepted.filter((a) => a.type === 'attack').length,

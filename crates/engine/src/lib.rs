@@ -20,9 +20,12 @@ pub mod state;
 pub mod unit;
 pub mod victory;
 
-pub use action::{Action, ActionError, ActionErrorKind};
+pub use action::{Action, ActionError, ActionErrorKind, TruckAssignment};
 pub use events::{Event, EventLog};
-pub use fog::{DepotStockView, Observation, Role, RoleView, SupplyShortageView, SupplyView};
+pub use fog::{
+    DepotStockView, Observation, Role, RoleView, SupplyShortageView, SupplyView,
+    TruckAssignmentView,
+};
 pub use map::{Hex, Map, MapHex, Site, Terrain};
 pub use scenario::{campaign_scenario, compass_scenario, default_scenario, full_map, Scenario};
 pub use side::{Nationality, Side};

@@ -83,6 +83,37 @@ test('supply orders are read as a priority list and explained in the plan', () =
   assert.deepEqual(aliasSnake[0].units, [8]);
 });
 
+test('truck orders show formation and route points in the plan', () => {
+  const orders = readOrders(
+    '[{"type":"truckOrder","assignments":[{"unit":6,"points":1},{"route":{"q":0,"r":0},"points":2}]},{"type":"endTurn"}]',
+  );
+  assert.deepEqual(orders.map((o) => o.kind), ['truckOrder', 'endTurn']);
+  assert.deepEqual(orders[0].assignments, [
+    { unit: 6, points: 1 },
+    { route: { q: 0, r: 0 }, points: 2 },
+  ]);
+  const withDepot: Scene = {
+    ...scene,
+    depots: [{ hex: { q: 0, r: 0 }, name: 'Tobruk', side: 'Axis', capacity: 100 }],
+  };
+  const groups = describePlan(
+    buildCampaign(withDepot, { horizon: 10, turns: 0, winner: null, decisions: [], events: [] }),
+    1,
+    orders,
+  );
+  assert.deepEqual(groups.map((g) => g.name), ['Truck order', '']);
+  assert.equal(
+    groups[0].lines[0].text,
+    'Truck order: Maletti (1 truck), route from Tobruk (2 trucks)',
+  );
+  const cleared = readOrders('[{"type":"truckOrder","assignments":[]}]');
+  assert.equal(describePlan(null, 1, cleared)[0].lines[0].text, 'Truck order: none (no trucks assigned)');
+  const alias = readOrders('[{"type":"truck_assignments","trucks":[{"unit":6,"points":1}]}]');
+  assert.deepEqual(alias[0].assignments, [{ unit: 6, points: 1 }]);
+  const single = readOrders('[{"type":"truckOrder","order":{"unit":6,"points":2}}]');
+  assert.deepEqual(single[0].assignments, [{ unit: 6, points: 2 }]);
+});
+
 test('a unit\'s orders are grouped, named and measured from where it stands', () => {
   const groups = describePlan(buildCampaign(scene, { horizon: 10, turns: 0, winner: null, decisions: [], events: [] }), 1, readOrders(REPLY));
   assert.deepEqual(groups.map((g) => g.name), ['Maletti', 'Unit 7', '']);

@@ -1,6 +1,7 @@
 //! Game state and turn sequencing. The engine owns all mutation; agents only
 //! submit [`Action`]s via [`GameState::apply`].
 
+use crate::action::TruckAssignment;
 use crate::campaign::CampaignRules;
 use crate::events::{Event, EventLog};
 use crate::map::{Hex, Map};
@@ -65,6 +66,10 @@ pub struct GameState {
     /// units left out go short.
     #[serde(default)]
     pub(crate) supply_orders: HashMap<Side, Vec<UnitId>>,
+    /// Each side's standing truck point assignments: formations and depot
+    /// routes, with the points each can draw on in a supply phase.
+    #[serde(default)]
+    pub(crate) truck_assignments: HashMap<Side, Vec<TruckAssignment>>,
     /// This week's shortage report per side, filled in with costs by attrition.
     #[serde(default)]
     pub(crate) supply_shortages: HashMap<Side, Vec<SupplyShortage>>,
@@ -112,6 +117,7 @@ struct SupplyDecision {
     unit: UnitId,
     name: String,
     supplied: bool,
+    by_truck: bool,
     reason: Option<SupplyShortageReason>,
     demand: u32,
 }
@@ -156,6 +162,24 @@ const FOOT_HAUL_CP: u32 = 16;
 const TRUCK_POOL: [(Side, u32); 2] = [(Side::Allied, 6), (Side::Axis, 4)];
 /// Operations Stages in a Game-Turn of one week.
 const STAGES_PER_WEEK: u32 = 3;
+
+/// The assignment a truck-delivered unit spends: its own formation assignment
+/// first, then a route assignment from the depot it draws on.
+fn truck_credit(
+    credits: &[(Option<UnitId>, Option<Hex>, u32)],
+    unit: UnitId,
+    depot: Hex,
+) -> Option<usize> {
+    if let Some(index) = credits
+        .iter()
+        .position(|(target, _, left)| *left > 0 && *target == Some(unit))
+    {
+        return Some(index);
+    }
+    credits
+        .iter()
+        .position(|(_, route, left)| *left > 0 && *route == Some(depot))
+}
 
 impl GameState {
     pub fn new(scenario: Scenario, seed: u64) -> Self {
@@ -238,6 +262,7 @@ impl GameState {
             depot_owners,
             depot_stock: HashMap::new(),
             supply_orders: HashMap::new(),
+            truck_assignments: HashMap::new(),
             supply_shortages: HashMap::new(),
             trucks: HashMap::from(pool),
             truck_pool: pool,
@@ -620,6 +645,14 @@ impl GameState {
             .unwrap_or(&[])
     }
 
+    /// The side's standing truck assignments, as stored.
+    pub fn truck_assignments(&self, side: Side) -> &[TruckAssignment] {
+        self.truck_assignments
+            .get(&side)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
     /// One unit's draw for a supply phase, in supply points.
     fn supply_demand(&self, id: UnitId) -> (Hex, u32, String) {
         let unit = self.units.get(&id).unwrap();
@@ -646,6 +679,14 @@ impl GameState {
         let reach: Vec<Arc<HashMap<Hex, u32>>> = depots
             .iter()
             .map(|&d| self.cached_truck_reach(d, budget))
+            .collect();
+        // Per-assignment points left this pass. The standing order is cloned as
+        // plain triples so a consumed point never mutates the standing order.
+        let mut credits: Vec<(Option<UnitId>, Option<Hex>, u32)> = self
+            .truck_assignments(side)
+            .iter()
+            .map(|a| (a.unit, a.route, a.points))
+            .filter(|(_, _, points)| *points > 0)
             .collect();
 
         // The standing order decides who is fed, and in what order. Units left
@@ -686,6 +727,7 @@ impl GameState {
                     unit: id,
                     name,
                     supplied: false,
+                    by_truck: false,
                     reason: Some(SupplyShortageReason::NoOrder),
                     demand,
                 });
@@ -693,6 +735,7 @@ impl GameState {
             }
 
             let mut supplied = false;
+            let mut used_truck = false;
             let mut tried = false;
             let mut truck_blocked_with_stock = false;
             for (i, &d) in depots.iter().enumerate() {
@@ -705,18 +748,25 @@ impl GameState {
                 tried = true;
                 let by_truck = !traced && !on_foot;
                 let stock = stocks.get(&d).copied().unwrap_or(0);
-                if by_truck && trucks == 0 {
-                    if stock >= demand {
-                        truck_blocked_with_stock = true;
+                if by_truck {
+                    let blocked = trucks == 0 || truck_credit(&credits, id, d).is_none();
+                    if blocked {
+                        if stock >= demand {
+                            truck_blocked_with_stock = true;
+                        }
+                        continue;
                     }
-                    continue;
                 }
                 if stock >= demand {
+                    if by_truck {
+                        let credit = truck_credit(&credits, id, d)
+                            .expect("truck credit checked before delivery");
+                        credits[credit].2 -= 1;
+                        trucks = trucks.saturating_sub(1);
+                        used_truck = true;
+                    }
                     if let Some(s) = stocks.get_mut(&d) {
                         *s -= demand;
-                    }
-                    if by_truck {
-                        trucks = trucks.saturating_sub(1);
                     }
                     supplied = true;
                     break;
@@ -735,6 +785,7 @@ impl GameState {
                 unit: id,
                 name,
                 supplied,
+                by_truck: used_truck,
                 reason,
                 demand,
             });
@@ -777,6 +828,7 @@ impl GameState {
                 } else {
                     decision.demand
                 },
+                by_truck: decision.by_truck,
             });
             if let Some(reason) = decision.reason {
                 shortages.push(SupplyShortage {
@@ -1208,6 +1260,10 @@ impl GameState {
         for side in [Side::Allied, Side::Axis] {
             let order = self.supply_order(side);
             out.push_str(&format!("supply_order={side:?}|{order:?}\n"));
+            let assignments = self.truck_assignments(side);
+            if !assignments.is_empty() {
+                out.push_str(&format!("truck_order={side:?}|{assignments:?}\n"));
+            }
             let mut shortages = self
                 .supply_shortages
                 .get(&side)
@@ -1569,14 +1625,282 @@ mod tests {
             SupplyShortageReason::NoTrucks
         );
 
+        // A truck in the pool is not spent without a standing assignment.
         state.depot_stock.insert(depot, 100);
         state.trucks.insert(Side::Allied, 1);
+        state.run_supply();
+        assert_eq!(state.units[&first].supply, SupplyStatus::OutOfSupply);
+        assert_eq!(
+            state.supply_shortages[&Side::Allied][0].reason,
+            SupplyShortageReason::NoTrucks
+        );
+        assert_eq!(state.trucks[&Side::Allied], 1, "unassigned truck stays free");
+
+        state
+            .apply(
+                Side::Allied,
+                &crate::action::Action::TruckOrder {
+                    assignments: vec![TruckAssignment {
+                        unit: Some(first),
+                        route: None,
+                        points: 1,
+                    }],
+                },
+            )
+            .expect("own formation assignment is legal");
         state.run_supply();
         assert_eq!(state.units[&first].supply, SupplyStatus::InSupply);
         assert_eq!(
             state.trucks[&Side::Allied],
             0,
             "truck delivery spends a truck point"
+        );
+        assert!(
+            state.log.events.iter().any(|event| matches!(
+                event,
+                Event::Supply {
+                    unit,
+                    by_truck: true,
+                    ..
+                } if *unit == first
+            )),
+            "the supply event records the truck delivery"
+        );
+    }
+
+    fn truck_only_hexes(state: &GameState, depot: Hex) -> Vec<Hex> {
+        let reach = state.truck_reach(depot, 60);
+        let mut hexes: Vec<(Hex, u32)> = reach
+            .into_iter()
+            .filter(|(hex, cp)| {
+                *cp > FOOT_HAUL_CP && *cp <= 60 && !state.on_the_network_with(*hex, depot)
+            })
+            .collect();
+        hexes.sort_by_key(|(hex, cp)| (*cp, hex.r, hex.q));
+        hexes.into_iter().map(|(hex, _)| hex).collect()
+    }
+
+    #[test]
+    fn route_assignment_pays_for_multiple_truck_deliveries_in_order() {
+        let (mut state, depot, first, second) = allied_infantry_state(100);
+        let far = truck_only_hexes(&state, depot);
+        assert!(far.len() >= 2, "need two truck-only hexes");
+        state.units.get_mut(&first).unwrap().hex = Some(far[0]);
+        state.units.get_mut(&second).unwrap().hex = Some(far[1]);
+        state.supply_orders.insert(Side::Allied, vec![first, second]);
+        state.trucks.insert(Side::Allied, 2);
+
+        state.truck_assignments.insert(
+            Side::Allied,
+            vec![TruckAssignment {
+                unit: None,
+                route: Some(depot),
+                points: 1,
+            }],
+        );
+        state.run_supply();
+        assert_eq!(state.units[&first].supply, SupplyStatus::InSupply);
+        assert_eq!(state.units[&second].supply, SupplyStatus::OutOfSupply);
+        assert_eq!(
+            state.supply_shortages[&Side::Allied][0].reason,
+            SupplyShortageReason::NoTrucks
+        );
+        assert_eq!(state.trucks[&Side::Allied], 1, "one route point was spent");
+
+        state.run_supply();
+        assert_eq!(
+            state.units[&second].supply,
+            SupplyStatus::OutOfSupply,
+            "the standing one-point route assignment still only covers one delivery"
+        );
+
+        state.depot_stock.insert(depot, 100);
+        state.trucks.insert(Side::Allied, 2);
+        state.truck_assignments.insert(
+            Side::Allied,
+            vec![TruckAssignment {
+                unit: None,
+                route: Some(depot),
+                points: 2,
+            }],
+        );
+        state.run_supply();
+        assert_eq!(state.units[&first].supply, SupplyStatus::InSupply);
+        assert_eq!(state.units[&second].supply, SupplyStatus::InSupply);
+        assert_eq!(state.trucks[&Side::Allied], 0);
+    }
+
+    #[test]
+    fn a_formation_assignment_is_used_before_a_route_assignment() {
+        let (mut state, depot, first, second) = allied_infantry_state(100);
+        let far = truck_only_hexes(&state, depot);
+        assert!(far.len() >= 2, "need two truck-only hexes");
+        state.units.get_mut(&first).unwrap().hex = Some(far[0]);
+        state.units.get_mut(&second).unwrap().hex = Some(far[1]);
+        state.supply_orders.insert(Side::Allied, vec![second, first]);
+        state.trucks.insert(Side::Allied, 2);
+        state
+            .apply(
+                Side::Allied,
+                &crate::action::Action::TruckOrder {
+                    assignments: vec![
+                        TruckAssignment {
+                            unit: None,
+                            route: Some(depot),
+                            points: 1,
+                        },
+                        TruckAssignment {
+                            unit: Some(second),
+                            route: None,
+                            points: 1,
+                        },
+                    ],
+                },
+            )
+            .unwrap();
+        state.run_supply();
+        assert_eq!(
+            state.units[&second].supply,
+            SupplyStatus::InSupply
+        );
+        assert_eq!(
+            state.units[&first].supply,
+            SupplyStatus::InSupply,
+            "Second's formation point leaves the route point for First"
+        );
+        assert_eq!(state.trucks[&Side::Allied], 0);
+    }
+
+    #[test]
+    fn truck_order_validation_rejects_bad_targets_and_over_allocation() {
+        let (mut state, depot, first, _second) = allied_infantry_state(100);
+        let error = state
+            .apply(
+                Side::Allied,
+                &crate::action::Action::TruckOrder {
+                    assignments: vec![TruckAssignment {
+                        unit: Some(first),
+                        route: None,
+                        points: 0,
+                    }],
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, crate::ActionErrorKind::InvalidAssignment);
+
+        let error = state
+            .apply(
+                Side::Allied,
+                &crate::action::Action::TruckOrder {
+                    assignments: vec![TruckAssignment {
+                        unit: Some(first),
+                        route: Some(depot),
+                        points: 1,
+                    }],
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, crate::ActionErrorKind::InvalidAssignment);
+
+        let error = state
+            .apply(
+                Side::Allied,
+                &crate::action::Action::TruckOrder {
+                    assignments: vec![TruckAssignment {
+                        unit: Some(9999),
+                        route: None,
+                        points: 1,
+                    }],
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, crate::ActionErrorKind::UnknownUnit);
+
+        let pool = state.truck_pool_for(Side::Allied);
+        let error = state
+            .apply(
+                Side::Allied,
+                &crate::action::Action::TruckOrder {
+                    assignments: vec![TruckAssignment {
+                        unit: Some(first),
+                        route: None,
+                        points: pool + 1,
+                    }],
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, crate::ActionErrorKind::InvalidAssignment);
+        assert!(
+            error.message.contains("weekly pool"),
+            "pool error should explain the limit: {}",
+            error.message
+        );
+
+        let error = state
+            .apply(
+                Side::Allied,
+                &crate::action::Action::TruckOrder {
+                    assignments: vec![TruckAssignment {
+                        unit: None,
+                        route: Some(Hex { q: 999, r: 999 }),
+                        points: 1,
+                    }],
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, crate::ActionErrorKind::UnknownHex);
+
+        let mut compass = GameState::new(compass_scenario(), 3);
+        compass.active = Side::Allied;
+        let enemy = compass
+            .units
+            .values()
+            .find(|u| u.side == Side::Axis)
+            .unwrap()
+            .id;
+        let error = compass
+            .apply(
+                Side::Allied,
+                &crate::action::Action::TruckOrder {
+                    assignments: vec![TruckAssignment {
+                        unit: Some(enemy),
+                        route: None,
+                        points: 1,
+                    }],
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, crate::ActionErrorKind::NotYourUnit);
+    }
+
+    #[test]
+    fn forecast_no_trucks_clears_after_a_truck_assignment() {
+        let (mut state, depot, first, second) = allied_infantry_state(100);
+        state.units.remove(&second);
+        let far = truck_only_hexes(&state, depot);
+        let hex = *far.first().expect("a truck-only hex");
+        state.units.get_mut(&first).unwrap().hex = Some(hex);
+        state.supply_orders.insert(Side::Allied, vec![first]);
+
+        let forecast = state.supply_forecast(Side::Allied);
+        assert_eq!(forecast.len(), 1);
+        assert_eq!(forecast[0].reason, SupplyShortageReason::NoTrucks);
+
+        state
+            .apply(
+                Side::Allied,
+                &crate::action::Action::TruckOrder {
+                    assignments: vec![TruckAssignment {
+                        unit: Some(first),
+                        route: None,
+                        points: 1,
+                    }],
+                },
+            )
+            .unwrap();
+        assert!(
+            state.supply_forecast(Side::Allied).is_empty(),
+            "the assigned truck point covers the forecast"
         );
     }
 
@@ -1610,6 +1934,31 @@ mod tests {
         assert_eq!(obs.supply.orders, vec![second, first]);
         assert_eq!(obs.supply.trucks_free, 6);
         assert_eq!(obs.supply.trucks_weekly, 6);
+        state
+            .apply(
+                Side::Allied,
+                &crate::action::Action::TruckOrder {
+                    assignments: vec![
+                        TruckAssignment {
+                            unit: Some(first),
+                            route: None,
+                            points: 1,
+                        },
+                        TruckAssignment {
+                            unit: None,
+                            route: Some(depot),
+                            points: 2,
+                        },
+                    ],
+                },
+            )
+            .unwrap();
+        let obs = state.observation(Side::Allied);
+        assert_eq!(obs.supply.trucks_assigned, 3);
+        assert_eq!(obs.supply.truck_assignments.len(), 2);
+        assert_eq!(obs.supply.truck_assignments[0].unit, Some(first));
+        assert_eq!(obs.supply.truck_assignments[1].route, Some(depot));
+        assert!(obs.supply.truck_assignments[1].route_name.is_some());
         let stock = obs
             .supply
             .depots

@@ -13,7 +13,7 @@ Mechanics and numeric data, restated in original wording; not a transcription of
 
 ## Engine abstraction: directed supply
 
-The engine's weekly supply is player-directed rather than the full published dump/truck/rail/air delivery chain. Each side sets a standing priority list of units (`supplyOrder`); the weekly supply phase feeds listed units in order from stocked depots and the weekly truck pool, and unlisted units go short with a reported reason. Depot reach is a truck-CP haul budget, with no forward dumps, truck-route assignment, convoy cargo mix or receiving-port choice yet. See `RULES-COVERAGE.md`.
+The engine's weekly supply is player-directed rather than the full published dump/truck/rail/air delivery chain. Each side sets a standing priority list of units (`supplyOrder`); the weekly supply phase feeds listed units in order from stocked depots, and unlisted units go short with a reported reason. Depot reach is a truck-CP haul budget. A unit beyond the depot's foot haul (and off the road/coast network) also needs one truck point, and truck points are only spent where the side's standing `truckOrder` assigns them: to a formation (unit id) or to a depot route. A truck-delivered unit uses its formation assignment first, then a route assignment from the delivering depot; total assignments cannot exceed the weekly truck pool, and an unassigned truck delivery goes short with `noTrucks`. There are no forward dumps, convoy cargo mix or receiving-port choice yet. See `RULES-COVERAGE.md`.
 
 ## 1. Turn sequence
 
