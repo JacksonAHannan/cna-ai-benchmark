@@ -222,3 +222,23 @@ fn a_truck_order_parses_formations_and_depot_routes() {
         other => panic!("expected a truck order, got {other:?}"),
     }
 }
+
+#[test]
+fn forward_dump_actions_parse_with_loose_hex_and_number_spellings() {
+    let plan = parse_plan(
+        r#"[{"type":"buildDump","unitId":"4"},{"type":"supply_dump","from":"2,14","to":[8,20],"points":"12"}]"#,
+    )
+    .expect("dump actions");
+    assert!(matches!(&plan[0], Action::BuildDump { unit: 4 }));
+    match &plan[1] {
+        Action::StockDump { from, to, points } => {
+            assert_eq!((from.q, from.r), (2, 14));
+            assert_eq!((to.q, to.r), (8, 20));
+            assert_eq!(*points, 12);
+        }
+        other => panic!("expected a stockDump, got {other:?}"),
+    }
+
+    let alias = parse_plan(r#"[{"type":"constructDump","unit":7}]"#).expect("alias");
+    assert!(matches!(&alias[0], Action::BuildDump { unit: 7 }));
+}

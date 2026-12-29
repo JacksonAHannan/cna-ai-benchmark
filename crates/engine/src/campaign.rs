@@ -291,10 +291,19 @@ impl GameState {
             .ground_units(Side::Axis)
             .filter_map(|u| u.hex)
             .collect();
-        !self.depots_of(Side::Axis).into_iter().any(|depot| {
-            let reach = self.truck_reach(depot, CUT_OFF_CP);
-            standing.iter().any(|h| reach.contains_key(h))
-        })
+        // Victory conditions count printed supply sources; a forward dump is
+        // supplied onward from one of those, so it cannot by itself defeat the
+        // cut-off.
+        !self
+            .map
+            .depots
+            .iter()
+            .copied()
+            .filter(|&depot| self.depot_owner(depot) == Some(Side::Axis))
+            .any(|depot| {
+                let reach = self.truck_reach(depot, CUT_OFF_CP);
+                standing.iter().any(|h| reach.contains_key(h))
+            })
     }
 
     /// Formations the high command recalls this week. One that has already been
@@ -347,18 +356,34 @@ impl GameState {
         }
     }
 
-    /// A depot an enemy ground unit is standing on becomes that enemy's, stock,
-    /// damage and all. Older reduced scenarios keep their printed owners so the
-    /// records made on them replay unchanged.
+    /// A map depot an enemy ground unit is standing on becomes that enemy's,
+    /// stock, damage and all. A forward dump on that hex is overrun instead and
+    /// lost with whatever stock it held. Older reduced scenarios keep their
+    /// printed owners so the records made on them replay unchanged.
     pub(crate) fn capture_depots(&mut self) {
-        if !self.rules.open_theatre {
-            return;
-        }
+        let mut lost_dump = false;
         for owner in [Side::Allied, Side::Axis] {
             let taker = owner.other();
             let standing: HashSet<Hex> = self.ground_units(taker).filter_map(|u| u.hex).collect();
             for hex in self.depots_of(owner) {
                 if !standing.contains(&hex) || self.rules.base == Some(hex) {
+                    continue;
+                }
+                if self.is_forward_dump(hex) {
+                    let stock = self.depot_stock.remove(&hex).unwrap_or(0);
+                    self.forward_dumps.remove(&hex);
+                    self.depot_damage.remove(&hex);
+                    self.log.push(Event::DumpLost {
+                        turn: self.turn,
+                        side: owner,
+                        by: taker,
+                        hex,
+                        stock,
+                    });
+                    lost_dump = true;
+                    continue;
+                }
+                if !self.rules.open_theatre {
                     continue;
                 }
                 let Some(name) = self
@@ -379,7 +404,9 @@ impl GameState {
                 });
             }
         }
-        self.prune_truck_assignments();
+        if self.rules.open_theatre || lost_dump {
+            self.prune_truck_assignments();
+        }
     }
 
     /// Where an arrival can stand: its entry hex, or the nearest free ground that
@@ -759,6 +786,45 @@ mod tests {
         let base = state.rules.base.unwrap();
         garrison(&mut state, Side::Axis, &[base]);
         assert!(state.automatic_victory().is_none());
+    }
+
+    #[test]
+    fn a_forward_dump_does_not_defeat_the_axis_cut_off_victory() {
+        let mut state = game("campaign");
+        let axis_depots = state.depots_of(Side::Axis);
+        let free = state
+            .map
+            .hexes
+            .iter()
+            .map(|cell| cell.hex)
+            .find(|&hex| {
+                state.map.standable(hex)
+                    && !state.map.depots.contains(&hex)
+                    && state.map.objectives.iter().all(|&o| o != hex)
+                    && axis_depots
+                        .iter()
+                        .all(|&depot| !state.truck_reach(depot, CUT_OFF_CP).contains_key(&hex))
+            })
+            .expect("a free land hex beyond Axis supply reach");
+        garrison(&mut state, Side::Axis, &[free]);
+        state.turn = 35;
+        assert_eq!(
+            state.automatic_victory().unwrap().winner,
+            Some(Side::Allied)
+        );
+        state.forward_dumps.insert(
+            free,
+            crate::state::ForwardDump {
+                side: Side::Axis,
+                capacity: 8_500,
+            },
+        );
+        state.depot_stock.insert(free, 50);
+        assert_eq!(
+            state.automatic_victory().unwrap().winner,
+            Some(Side::Allied),
+            "a forward dump is not a printed supply source for the cut-off"
+        );
     }
 
     #[test]

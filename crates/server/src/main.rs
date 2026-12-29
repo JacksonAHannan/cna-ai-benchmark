@@ -1050,6 +1050,7 @@ fn depots_of_with(map: &Map, owner: impl Fn(Hex) -> Option<Side>) -> Vec<DepotVi
                 name: name.to_string(),
                 side,
                 capacity,
+                forward: false,
             });
         }
     }
@@ -1072,8 +1073,18 @@ fn depots_of_state(state: &GameState) -> Vec<DepotView> {
                 name: name.to_string(),
                 side,
                 capacity: state.depot_limit(h),
+                forward: false,
             });
         }
+    }
+    for (hex, side) in state.forward_dumps() {
+        out.push(DepotView {
+            hex,
+            name: "Forward dump".to_string(),
+            side,
+            capacity: state.depot_limit(hex),
+            forward: true,
+        });
     }
     out
 }

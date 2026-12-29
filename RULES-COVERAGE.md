@@ -25,8 +25,9 @@ implemented.
 | Hex movement + terrain costs | faithful | Exact §8.37 chart: full terrain set (clear/gravel, desert, rough, mountain, salt marsh, heavy vegetation, delta, swamp, escarpment) + motorized/non-motorized costs + assault-defense shifts |
 | Fuel evaporation per turn | faithful | 6% baseline / 9% Commonwealth through Aug 1941, rounded down (research-corrected §49.3); hot-weather +5% and depot-stock evaporation not modeled |
 | Italian extra water demand ("pasta rule") | faithful | +1 water for Italian battalions; waterless units can't move/attack, defend at half strength |
-| Supply: fuel/ammo/stores/water | approximated | 4 resources, per-depot stock depleted by draw, resource weights (§54.5), but supply is a player-directed priority order (no order means no supply) rather than full physical delivery; no forward dumps yet |
+| Supply: fuel/ammo/stores/water | approximated | 4 resources, per-depot stock depleted by draw, resource weights (§54.5), but supply is a player-directed priority order (no order means no supply) rather than full physical delivery; forward dumps are supported |
 | Player-directed supply orders | approximated | Standing per-side ordered list of units; units left out go short with reason (`noOrder`, `noStock`, `noTrucks`, `outOfReach`), weekly forecast, and cost report; the opening week and new arrivals start with full stocks |
+| Forward supply dumps | approximated | A side builds a dump on one of its ground units' hexes (`buildDump`) and moves supply into it from an owned depot within haul reach (`stockDump`); dump stock persists across weeks, is reported in the observation/live view, and is destroyed when an enemy ground unit overruns the hex; capacity uses published §54.5 dump maxima summed across resource points (village 14,500, other terrain 8,500, major city unlimited), no construction-unit requirement |
 | Water sources | approximated | Oases and major cities refill water in place (§52); wells, pipelines and water-drawing CP are pending |
 | Truck delivery | approximated | Standing per-side truck assignments give weekly points to formations or depot routes; truck-served units spend one point (formation assignment before route), replenished weekly, and unassigned truck deliveries go short with `noTrucks`; no physical load or route-movement model yet |
 | Air: squadrons, refit, sorties | faithful | Squadron ready/reserve capacities (§35.23), refit table (§38.37), per-turn sorties |
@@ -44,7 +45,7 @@ implemented.
 | Subsystem | Status |
 |---|---|
 | Full ~1,800-counter roster and 9.5-ft map | faithful (full map loaded — 7,010/7,010 hexes — + playable `compass_scenario`; OB 1,162 named counters reconciled; non-combat markers remain as low-value refinement) |
-| Physical truck/dump/well/pipeline delivery | partial (priority supply orders, per-depot stock, water sources and truck assignments done; forward dumps, convoy cargo mix, wells and pipeline construction pending) |
+| Physical truck/dump/well/pipeline delivery | partial (priority supply orders, per-depot stock, water sources, truck assignments and forward dumps done; convoy cargo mix, wells and pipeline construction pending) |
 | Dynamic morale check (§17.4 disorganization table) | pending (static per-unit morale −3..+3; shift = difference is wired) |
 | Per-role *agents* (5v5 Elo) | partial (role partition + team loop + `--teams` done; per-role Elo round-robin config pending) |
 | Client-side WASM engine for interactive replay | pending (Phase 1 = server-authoritative spectator) |
@@ -71,3 +72,8 @@ implemented.
   its weekly pool to formations (at most one point each) or to a depot's route; a truck-reached unit
   beyond foot haul spends one point, and an unassigned delivery reports `noTrucks` instead of using the
   pool automatically.
+- **Forward supply dumps**: a player-built dump is an abstraction of the printed dump counters and
+  construction rules. `buildDump` places one on an own ground unit's hex at the §54.5 terrain capacity
+  (summed across ammo/fuel/stores/water points because the engine keeps one stock); `stockDump` moves
+  supply into it from an owned depot within the side's haul reach; enemy ground overrun destroys the
+  dump and its stock, and the loss is reported in the digest and live view.

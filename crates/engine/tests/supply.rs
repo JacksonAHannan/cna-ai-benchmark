@@ -8,7 +8,7 @@ use cna_engine::unit::SupplyStatus;
 use cna_engine::scenario::compass_scenario;
 use cna_engine::side::Side;
 use cna_engine::state::GameState;
-use cna_engine::{ActionErrorKind, SupplyShortageReason, TruckAssignment};
+use cna_engine::{ActionErrorKind, Event, Hex, SupplyShortageReason, TruckAssignment};
 
 fn supply_counts(obs: &Observation) -> (usize, usize) {
     let mut fed = 0;
@@ -291,4 +291,373 @@ fn truck_order_is_standing_and_checked_against_the_pool() {
         "the standing truck order survived the week"
     );
     assert_eq!(obs.supply.truck_assignments[0].unit, Some(own));
+}
+
+/// Minimum motorized truck CP from `from` to `to`, matching the engine's
+/// `truck_reach` cost model.
+fn cp_from_depot(state: &GameState, from: Hex, to: Hex) -> u32 {
+    use std::cmp::Reverse;
+    use std::collections::{BinaryHeap, HashMap};
+    let mut best: HashMap<Hex, u32> = HashMap::from([(from, 0)]);
+    let mut heap = BinaryHeap::new();
+    let (r0, c0) = from.to_offset();
+    heap.push(Reverse((0u32, r0, c0)));
+    while let Some(Reverse((cp, row, col))) = heap.pop() {
+        let hex = Hex::from_offset(row, col);
+        if cp > *best.get(&hex).unwrap_or(&u32::MAX) {
+            continue;
+        }
+        if hex == to {
+            return cp;
+        }
+        for next in hex.neighbors() {
+            if !state.map.enterable(next) {
+                continue;
+            }
+            let cost = u32::from(state.map.entry_cost(next, true));
+            if cost == u32::from(u8::MAX) {
+                continue;
+            }
+            let total = cp + cost;
+            if total < *best.get(&next).unwrap_or(&u32::MAX) {
+                best.insert(next, total);
+                let (nr, nc) = next.to_offset();
+                heap.push(Reverse((total, nr, nc)));
+            }
+        }
+    }
+    best.get(&to).copied().unwrap_or(u32::MAX)
+}
+
+fn place_ground_unit_on_free_neighbour(state: &mut GameState, side: Side, depot: Hex) -> u16 {
+    let target = depot
+        .neighbors()
+        .into_iter()
+        .find(|&hex| {
+            state.map.enterable(hex)
+                && state.map.standable(hex)
+                && state.depot_owner(hex).is_none()
+                && !state.units.values().any(|u| u.hex == Some(hex))
+        })
+        .expect("a free land hex beside the depot");
+    let unit = state
+        .units
+        .values_mut()
+        .find(|u| u.side == side && !u.eliminated() && u.kind != cna_engine::UnitType::Air)
+        .expect("a ground unit");
+    let id = unit.id;
+    unit.hex = Some(target);
+    id
+}
+
+#[test]
+fn build_and_stock_a_forward_dump_then_lose_it_when_overrun() {
+    let mut state = GameState::new(compass_scenario(), 3);
+    let side = Side::Allied;
+    state.active = side;
+    let depot = state.depots_of(side)[0];
+    let builder = place_ground_unit_on_free_neighbour(&mut state, side, depot);
+    let dump_hex = state.units[&builder].hex.unwrap();
+    let source_stock = state
+        .observation(side)
+        .supply
+        .depots
+        .iter()
+        .find(|d| d.hex == depot)
+        .expect("source depot in observation")
+        .stock;
+    assert!(source_stock >= 20, "compass depots start stocked");
+
+    state
+        .apply(side, &Action::BuildDump { unit: builder })
+        .expect("a ground unit can build a dump on its free hex");
+    let obs = state.observation(side);
+    let dump = obs
+        .supply
+        .depots
+        .iter()
+        .find(|d| d.hex == dump_hex)
+        .expect("forward dump in the observation");
+    assert!(dump.forward);
+    assert_eq!(dump.stock, 0);
+    assert!(dump.capacity > 0);
+    assert!(obs.depots.iter().any(|d| d.hex == dump_hex && d.forward));
+
+    state
+        .apply(
+            side,
+            &Action::StockDump {
+                from: depot,
+                to: dump_hex,
+                points: 12,
+            },
+        )
+        .expect("stock moves from an owned depot into the dump");
+    let obs = state.observation(side);
+    assert_eq!(
+        obs.supply
+            .depots
+            .iter()
+            .find(|d| d.hex == dump_hex)
+            .unwrap()
+            .stock,
+        12
+    );
+    assert_eq!(
+        obs.supply
+            .depots
+            .iter()
+            .find(|d| d.hex == depot)
+            .unwrap()
+            .stock,
+        source_stock - 12
+    );
+
+    // The other side does not see the dump until a unit is close enough.
+    let far = state
+        .map
+        .hexes
+        .iter()
+        .map(|cell| cell.hex)
+        .filter(|&hex| state.map.enterable(hex))
+        .max_by_key(|&hex| hex.distance(dump_hex))
+        .expect("a far map hex");
+    for unit in state.units.values_mut().filter(|u| u.side == Side::Axis) {
+        unit.hex = Some(far);
+    }
+    let enemy_view = state.observation(Side::Axis);
+    assert!(
+        enemy_view.depots.iter().all(|d| d.hex != dump_hex),
+        "the enemy should not see an out-of-sight dump"
+    );
+    assert!(
+        !enemy_view.recent_events.iter().any(|event| matches!(
+            event,
+            Event::DumpBuilt { .. } | Event::DumpStocked { .. } | Event::DumpStock { .. }
+        )),
+        "the enemy should not see dump events"
+    );
+
+    // An enemy ground unit on the dump's hex overruns it at the end of a turn.
+    state.active = Side::Axis;
+    let enemy = state
+        .units
+        .values_mut()
+        .find(|u| u.side == Side::Axis && !u.eliminated() && u.kind != cna_engine::UnitType::Air)
+        .expect("an Axis ground unit");
+    enemy.hex = Some(dump_hex);
+    let events = state
+        .apply(Side::Axis, &Action::EndTurn)
+        .expect("end turn");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::DumpLost {
+            side: Side::Allied,
+            by: Side::Axis,
+            hex,
+            stock: 12,
+            ..
+        } if *hex == dump_hex
+    )));
+    let obs = state.observation(side);
+    assert!(
+        obs.supply.depots.iter().all(|d| d.hex != dump_hex),
+        "the overrun dump is gone from the observation"
+    );
+}
+
+#[test]
+fn forward_dump_actions_validate_targets_and_stock() {
+    let mut state = GameState::new(compass_scenario(), 3);
+    let side = Side::Allied;
+    state.active = side;
+    let depot = state.depots_of(side)[0];
+
+    // An engaged unit can only attack, and a depot hex already has a depot.
+    let ground = place_ground_unit_on_free_neighbour(&mut state, side, depot);
+    state.units.get_mut(&ground).unwrap().contact = true;
+    let error = state
+        .apply(side, &Action::BuildDump { unit: ground })
+        .unwrap_err();
+    assert_eq!(error.code, ActionErrorKind::Engaged);
+    state.units.get_mut(&ground).unwrap().contact = false;
+    state.units.get_mut(&ground).unwrap().hex = Some(depot);
+    let error = state
+        .apply(side, &Action::BuildDump { unit: ground })
+        .unwrap_err();
+    assert_eq!(error.code, ActionErrorKind::InvalidDump);
+
+    let air = state
+        .units
+        .values()
+        .find(|u| u.side == side && u.kind == cna_engine::UnitType::Air)
+        .map(|u| u.id);
+    if let Some(air) = air {
+        let error = state
+            .apply(side, &Action::BuildDump { unit: air })
+            .unwrap_err();
+        assert_eq!(error.code, ActionErrorKind::InvalidDump);
+    }
+
+    // Pick a free land hex beyond foot haul from every depot so the unit has to
+    // draw from the forward dump, not the port beside it.
+    let depots = state.depots_of(side);
+    let dump_hex = state
+        .map
+        .hexes
+        .iter()
+        .map(|cell| cell.hex)
+        .filter(|&hex| {
+            state.map.enterable(hex)
+                && state.map.standable(hex)
+                && !state.map.get(hex).unwrap().terrain.is_road_network()
+                && state.depot_owner(hex).is_none()
+                && !state.units.values().any(|u| u.hex == Some(hex))
+        })
+        .filter(|&hex| {
+            let nearest = depots
+                .iter()
+                .map(|&depot| cp_from_depot(&state, depot, hex))
+                .min()
+                .unwrap_or(u32::MAX);
+            (16..=60).contains(&nearest)
+        })
+        .max_by_key(|&hex| {
+            depots
+                .iter()
+                .map(|&depot| cp_from_depot(&state, depot, hex))
+                .min()
+                .unwrap_or(u32::MAX)
+        })
+        .expect("a free hex beyond foot haul but within truck reach");
+    let builder = state
+        .units
+        .values_mut()
+        .find(|u| u.side == side && !u.eliminated() && u.kind != cna_engine::UnitType::Air)
+        .map(|unit| {
+            unit.hex = Some(dump_hex);
+            unit.id
+        })
+        .expect("a ground unit");
+    state
+        .apply(side, &Action::BuildDump { unit: builder })
+        .unwrap();
+
+    let error = state
+        .apply(
+            side,
+            &Action::StockDump {
+                from: depot,
+                to: dump_hex,
+                points: 0,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ActionErrorKind::InvalidDump);
+    let error = state
+        .apply(
+            side,
+            &Action::StockDump {
+                from: depot,
+                to: depot,
+                points: 5,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ActionErrorKind::InvalidDump);
+    let other_depot = state.depots_of(side)[1];
+    let error = state
+        .apply(
+            side,
+            &Action::StockDump {
+                from: depot,
+                to: other_depot,
+                points: 5,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ActionErrorKind::InvalidDump);
+
+    // A dump far beyond the side's truck budget cannot be stocked from a far port.
+    let obs = state.observation(side);
+    let dump_capacity = obs
+        .supply
+        .depots
+        .iter()
+        .find(|d| d.hex == dump_hex)
+        .unwrap()
+        .capacity;
+    if let Some(far_depot) = obs.supply.depots.iter().find(|d| {
+        !d.forward && d.stock > 0 && cp_from_depot(&state, d.hex, dump_hex) > 60
+    }) {
+        let error = state
+            .apply(
+                side,
+                &Action::StockDump {
+                    from: far_depot.hex,
+                    to: dump_hex,
+                    points: 1,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, ActionErrorKind::InvalidDump);
+        assert!(error.message.contains("out of reach"), "{}", error.message);
+    }
+
+    // A transfer beyond the dump's capacity is refused.
+    if let Some(huge) = obs
+        .supply
+        .depots
+        .iter()
+        .filter(|d| !d.forward && d.stock > dump_capacity)
+        .max_by_key(|d| d.stock)
+    {
+        let error = state
+            .apply(
+                side,
+                &Action::StockDump {
+                    from: huge.hex,
+                    to: dump_hex,
+                    points: dump_capacity + 1,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, ActionErrorKind::InvalidDump);
+        assert!(error.message.contains("supply points"), "{}", error.message);
+    }
+
+    // Stock moved into the dump survives the weekly replenishment and feeds a unit on it.
+    let source = depots
+        .iter()
+        .copied()
+        .min_by_key(|&hex| cp_from_depot(&state, hex, dump_hex))
+        .expect("a nearby owned depot");
+    state
+        .apply(
+            side,
+            &Action::StockDump {
+                from: source,
+                to: dump_hex,
+                points: 12,
+            },
+        )
+        .unwrap();
+    state.units.get_mut(&builder).unwrap().hex = Some(dump_hex);
+    state
+        .apply(side, &Action::SupplyOrder { units: vec![builder] })
+        .unwrap();
+    state.active = Side::Allied;
+    while state.turn == 1 {
+        let active = state.active;
+        state.apply(active, &Action::EndTurn).unwrap();
+    }
+    let obs = state.observation(side);
+    let dump = obs
+        .supply
+        .depots
+        .iter()
+        .find(|d| d.hex == dump_hex)
+        .expect("dump survives replenishment");
+    assert!(dump.stock < 12, "the unit drew supply from the dump");
+    assert_eq!(state.units[&builder].supply, SupplyStatus::InSupply);
 }

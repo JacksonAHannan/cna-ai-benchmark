@@ -3,10 +3,10 @@
 
 use crate::action::{Action, ActionError, ActionErrorKind, TruckAssignment};
 use crate::events::Event;
-use crate::map::Hex;
+use crate::map::{Hex, Terrain};
 use crate::rng::Rng;
 use crate::side::Side;
-use crate::state::GameState;
+use crate::state::{ForwardDump, GameState};
 use crate::unit::{Organization, SupplyStatus, UnitId, UnitType};
 
 /// Range at which a side detects enemy units (hex distance).
@@ -61,6 +61,10 @@ impl GameState {
             }
             Action::SupplyOrder { units } => self.resolve_supply_order(side, &units),
             Action::TruckOrder { assignments } => self.resolve_truck_order(side, &assignments),
+            Action::BuildDump { unit } => self.resolve_build_dump(side, unit),
+            Action::StockDump { from, to, points } => {
+                self.resolve_stock_dump(side, from, to, points)
+            }
             Action::Pass => {}
             Action::EndTurn => self.end_side_turn(),
         }
@@ -83,6 +87,10 @@ impl GameState {
             Action::SetPlan { unit, goal, .. } => self.validate_plan(side, *unit, *goal),
             Action::SupplyOrder { units } => self.validate_supply_order(side, units),
             Action::TruckOrder { assignments } => self.validate_truck_order(side, assignments),
+            Action::BuildDump { unit } => self.validate_build_dump(side, *unit),
+            Action::StockDump { from, to, points } => {
+                self.validate_stock_dump(side, *from, *to, *points)
+            }
             Action::Pass | Action::EndTurn => Ok(()),
         }
     }
@@ -255,6 +263,188 @@ impl GameState {
             turn: self.turn,
             side,
             assignments: order,
+        });
+    }
+
+    /// A forward dump is built on the hex of one of the side's ground units; the
+    /// hex must be passable ground that has no depot yet.
+    fn validate_build_dump(&self, side: Side, unit_id: UnitId) -> Result<(), ActionError> {
+        let unit = self.units.get(&unit_id).ok_or_else(|| {
+            ActionError::new(
+                ActionErrorKind::UnknownUnit,
+                format!("unknown unit {unit_id}"),
+            )
+        })?;
+        if unit.eliminated() {
+            return Err(ActionError::new(
+                ActionErrorKind::EliminatedUnit,
+                format!("unit {unit_id} is eliminated"),
+            ));
+        }
+        if unit.side != side {
+            return Err(ActionError::new(
+                ActionErrorKind::NotYourUnit,
+                format!("unit {unit_id} is not your unit"),
+            ));
+        }
+        if unit.kind == UnitType::Air {
+            return Err(ActionError::new(
+                ActionErrorKind::InvalidDump,
+                "an air unit cannot build a ground supply dump",
+            ));
+        }
+        if unit.contact {
+            return Err(ActionError::new(
+                ActionErrorKind::Engaged,
+                "unit is engaged and can only attack",
+            ));
+        }
+        let hex = unit.hex.ok_or_else(|| {
+            ActionError::new(ActionErrorKind::InvalidDump, "unit has no hex")
+        })?;
+        if self.map.get(hex).is_none() {
+            return Err(ActionError::new(
+                ActionErrorKind::UnknownHex,
+                format!("hex({},{}) is off the map", hex.q, hex.r),
+            ));
+        }
+        if !self.map.standable(hex) {
+            return Err(ActionError::new(
+                ActionErrorKind::ImpassableHex,
+                format!("hex({},{}) cannot hold a dump", hex.q, hex.r),
+            ));
+        }
+        if self.depot_owner(hex).is_some() {
+            return Err(ActionError::new(
+                ActionErrorKind::InvalidDump,
+                format!("hex({},{}) already has a depot or dump", hex.q, hex.r),
+            ));
+        }
+        Ok(())
+    }
+
+    fn resolve_build_dump(&mut self, side: Side, unit_id: UnitId) {
+        let hex = self.units[&unit_id].hex.expect("validated unit has a hex");
+        let terrain = self
+            .map
+            .get(hex)
+            .map(|cell| cell.terrain)
+            .unwrap_or(Terrain::Desert);
+        let capacity = Self::forward_dump_capacity(terrain);
+        self.forward_dumps.insert(hex, ForwardDump { side, capacity });
+        self.depot_stock.insert(hex, 0);
+        self.log.push(Event::DumpBuilt {
+            turn: self.turn,
+            side,
+            hex,
+            capacity,
+        });
+    }
+
+    /// Move supply points from an owned depot into an owned forward dump. The
+    /// transfer must be within the side's haul reach and the dump's capacity.
+    fn validate_stock_dump(
+        &self,
+        side: Side,
+        from: Hex,
+        to: Hex,
+        points: u32,
+    ) -> Result<(), ActionError> {
+        if points == 0 {
+            return Err(ActionError::new(
+                ActionErrorKind::InvalidDump,
+                "a dump transfer must move at least one supply point",
+            ));
+        }
+        if from == to {
+            return Err(ActionError::new(
+                ActionErrorKind::InvalidDump,
+                "the source depot and dump must be different hexes",
+            ));
+        }
+        for (name, hex) in [("source", from), ("dump", to)] {
+            if self.map.get(hex).is_none() {
+                return Err(ActionError::new(
+                    ActionErrorKind::UnknownHex,
+                    format!("{name} hex({},{}) is off the map", hex.q, hex.r),
+                ));
+            }
+            if self.depot_owner(hex) != Some(side) {
+                return Err(ActionError::new(
+                    ActionErrorKind::InvalidDump,
+                    format!("{name} hex({},{}) is not a depot you own", hex.q, hex.r),
+                ));
+            }
+        }
+        if !self.is_forward_dump(to) {
+            return Err(ActionError::new(
+                ActionErrorKind::InvalidDump,
+                format!("hex({},{}) is not a forward dump", to.q, to.r),
+            ));
+        }
+        let stock = self.depot_stock.get(&from).copied().unwrap_or(0);
+        if stock < points {
+            return Err(ActionError::new(
+                ActionErrorKind::InvalidDump,
+                format!(
+                    "hex({},{}) holds {stock} supply points, cannot move {points}",
+                    from.q, from.r
+                ),
+            ));
+        }
+        let current = self.depot_stock.get(&to).copied().unwrap_or(0);
+        let limit = self.depot_limit(to);
+        if current.saturating_add(points) > limit {
+            return Err(ActionError::new(
+                ActionErrorKind::InvalidDump,
+                format!(
+                    "dump at hex({},{}) holds {current} of {limit} supply points",
+                    to.q, to.r
+                ),
+            ));
+        }
+        if !self.depot_route_reaches(from, to, side) {
+            return Err(ActionError::new(
+                ActionErrorKind::InvalidDump,
+                format!(
+                    "dump at hex({},{}) is out of reach from hex({},{})",
+                    to.q, to.r, from.q, from.r
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn resolve_stock_dump(&mut self, side: Side, from: Hex, to: Hex, points: u32) {
+        let from_after = self
+            .depot_stock
+            .get(&from)
+            .copied()
+            .unwrap_or(0)
+            .saturating_sub(points);
+        let to_after = self
+            .depot_stock
+            .get(&to)
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(points);
+        self.depot_stock.insert(from, from_after);
+        self.depot_stock.insert(to, to_after);
+        if self.is_forward_dump(from) {
+            self.log.push(Event::DumpStock {
+                turn: self.turn,
+                side,
+                hex: from,
+                stock: from_after,
+            });
+        }
+        self.log.push(Event::DumpStocked {
+            turn: self.turn,
+            side,
+            from,
+            to,
+            amount: points,
+            stock: to_after,
         });
     }
 

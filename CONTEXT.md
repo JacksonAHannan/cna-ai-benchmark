@@ -48,6 +48,10 @@ must be brought in line with this file.
   assignment first, then from a route assignment for the depot feeding it. A formation can use at most one
   point a week; extra points belong on a route. Assigned points cannot exceed the weekly pool, and a unit
   with no covering assignment goes short with `noTrucks`.
+- **Forward Supply Dump**: a player-built depot on an own ground unit's hex (`Action::BuildDump`). Stock is
+  moved into it from an owned depot within haul reach (`Action::StockDump`) and persists weekly until used;
+  an enemy ground unit overrunning the hex destroys the dump and its stock, reported as a loss in events,
+  the observation, live view and digest.
 - **Fuel**: carried by mobile units and depots. Consumed by movement; **Evaporation** reduces it each turn.
 - **Water**: supply abstracted as water; **Italian** infantry carry a higher water demand to reflect the
   *pasta rule*.
@@ -66,7 +70,8 @@ must be brought in line with this file.
 ## Actions & correctness
 
 - **Action**: a structured, JSON-serializable instruction submitted by an Agent. Variants: `Move`,
-  `Attack`, `AirSupport`, `AirRecon`, `SetPlan`, `SupplyOrder`, `TruckOrder`, `Pass`, `EndTurn`.
+  `Attack`, `AirSupport`, `AirRecon`, `SetPlan`, `SupplyOrder`, `TruckOrder`, `BuildDump`, `StockDump`,
+  `Pass`, `EndTurn`.
 - **Legality**: whether an Action passes engine validation. Illegal actions are rejected with an error
   that is fed back to the Agent (bounded retries). Legality rate is benchmark telemetry.
 - **Validation**: the engine is the *sole authority* on game truth. Agents cannot mutate state directly;

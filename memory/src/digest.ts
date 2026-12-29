@@ -27,6 +27,8 @@ export interface DigestEvent {
   by_truck?: boolean;
   water_lost?: number;
   strength_lost?: number;
+  stock?: number;
+  by?: string;
   units?: number[];
   amount?: number;
   rate_percent?: number;
@@ -51,6 +53,8 @@ export interface TurnDigest {
   supplyWaterLost: number;
   supplyStrengthLost: number;
   trucksUsed: number;
+  dumpsLost: number;
+  dumpSupplyLost: number;
   pastaDraws: number;
   eliminated: string[];
   reinforcementNames: string[];
@@ -72,6 +76,8 @@ export function digestTurn(events: DigestEvent[], turn: number): TurnDigest {
     supplyWaterLost: 0,
     supplyStrengthLost: 0,
     trucksUsed: 0,
+    dumpsLost: 0,
+    dumpSupplyLost: 0,
     pastaDraws: 0,
     eliminated: [],
     reinforcementNames: [],
@@ -111,6 +117,10 @@ export function digestTurn(events: DigestEvent[], turn: number): TurnDigest {
       case 'supplyCost':
         digest.supplyWaterLost += event.water_lost ?? 0;
         digest.supplyStrengthLost += event.strength_lost ?? 0;
+        break;
+      case 'dumpLost':
+        digest.dumpsLost += 1;
+        digest.dumpSupplyLost += event.stock ?? 0;
         break;
       case 'pasta':
         digest.pastaDraws += 1;
@@ -159,6 +169,7 @@ export function renderDigest(digest: TurnDigest): string {
     parts.push(`supply cost water ${digest.supplyWaterLost} strength ${digest.supplyStrengthLost}`);
   }
   if (digest.trucksUsed > 0) parts.push(`trucks used ${digest.trucksUsed}`);
+  if (digest.dumpsLost > 0) parts.push(`forward dumps lost ${digest.dumpsLost} (supply ${digest.dumpSupplyLost})`);
   if (digest.pastaDraws > 0) parts.push(`pasta water ${digest.pastaDraws}`);
   if (digest.eliminated.length > 0) parts.push(`eliminated ${digest.eliminated.join(', ')}`);
   if (digest.reinforcementNames.length > 0) parts.push(`arrived ${digest.reinforcementNames.join(', ')}`);

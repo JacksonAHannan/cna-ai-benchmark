@@ -8,7 +8,7 @@ import { describeTruckOrder, depotNameOf, hexDistance, whereabouts, worldX, worl
 import type { Campaign, FrameUnit } from './campaign.ts';
 import type { Hex, TruckAssignment } from './types';
 
-export type OrderKind = 'move' | 'plan' | 'attack' | 'airRecon' | 'bomb' | 'supplyOrder' | 'truckOrder' | 'pass' | 'endTurn';
+export type OrderKind = 'move' | 'plan' | 'attack' | 'airRecon' | 'bomb' | 'supplyOrder' | 'truckOrder' | 'buildDump' | 'stockDump' | 'pass' | 'endTurn';
 
 export interface PlanOrder {
   kind: OrderKind;
@@ -21,6 +21,10 @@ export interface PlanOrder {
   units: number[];
   /** Truck points assigned to formations or depot routes. */
   assignments: TruckAssignment[];
+  /** `stockDump`: source depot hex, target dump hex and points moved. */
+  from: Hex | null;
+  to: Hex | null;
+  points: number;
 }
 
 type Json = Record<string, unknown>;
@@ -33,6 +37,8 @@ const KINDS: Record<string, OrderKind> = {
   plan: 'plan', setplan: 'plan', intent: 'plan', setobjective: 'plan',
   supplyorder: 'supplyOrder', supplyorders: 'supplyOrder', supply: 'supplyOrder', supplypriority: 'supplyOrder',
   truckorder: 'truckOrder', truckorders: 'truckOrder', truckassignment: 'truckOrder', truckassignments: 'truckOrder', truck: 'truckOrder', trucks: 'truckOrder',
+  builddump: 'buildDump', buildsupplydump: 'buildDump', constructdump: 'buildDump', dump: 'buildDump',
+  stockdump: 'stockDump', supplydump: 'stockDump', movedump: 'stockDump', movesupply: 'stockDump', transferstock: 'stockDump',
   pass: 'pass', hold: 'pass', skip: 'pass',
   endturn: 'endTurn', end: 'endTurn', done: 'endTurn', finishturn: 'endTurn',
 };
@@ -47,6 +53,11 @@ const asNumber = (value: unknown): number | null => {
   if (typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value.trim())) return Number(value.trim());
   return null;
 };
+
+function asHex(value: unknown): Hex | null {
+  const target = asTarget(value);
+  return target && typeof target === 'object' ? target : null;
+}
 
 function asTarget(value: unknown): PlanOrder['target'] {
   if (typeof value === 'number') return value;
@@ -101,12 +112,17 @@ function asOrder(o: Json): PlanOrder | null {
       : [];
   return {
     kind,
-    unit: kind === 'supplyOrder' || kind === 'truckOrder' ? null : asId(actor ?? o.unit ?? o.unitId ?? o.unit_id ?? o.id),
+    unit: kind === 'supplyOrder' || kind === 'truckOrder' || kind === 'stockDump'
+      ? null
+      : asId(actor ?? o.unit ?? o.unitId ?? o.unit_id ?? o.id),
     target: asTarget(target),
     note: typeof o.note === 'string' ? o.note.trim() : '',
     airSupport: Array.isArray(o.airSupport) ? o.airSupport.filter((n): n is number => typeof n === 'number') : [],
     units,
     assignments,
+    from: kind === 'stockDump' ? asHex(o.from ?? o.source ?? o.fromHex) : null,
+    to: kind === 'stockDump' ? asHex(o.to ?? o.dump ?? o.target ?? o.hex) : null,
+    points: kind === 'stockDump' ? asNumber(o.points ?? o.amount ?? o.supply) ?? 0 : 0,
   };
 }
 
@@ -318,9 +334,13 @@ export function describePlan(campaign: Campaign | null, turn: number, orders: Pl
   };
 
   const groups: PlanGroup[] = [];
-  for (const { kind, unit: id, target, note, airSupport, units: priority, assignments } of orders) {
+  for (const { kind, unit: id, target, note, airSupport, units: priority, assignments, from, to, points } of orders) {
     const line: PlanLine = { kind, text: '', note, hexes: null, heading: null };
-    if (kind === 'supplyOrder') {
+    if (kind === 'buildDump') {
+      line.text = 'Build a forward supply dump';
+    } else if (kind === 'stockDump') {
+      line.text = `Stock dump: move ${points} supply from ${place(from)} to ${place(to)}`;
+    } else if (kind === 'supplyOrder') {
       line.text = priority.length
         ? `Supply order: ${priority.map(nameOf).join(' → ')}`
         : 'Supply order: none (all units go short)';
@@ -347,7 +367,7 @@ export function describePlan(campaign: Campaign | null, turn: number, orders: Pl
     else if (kind === 'pass') line.text = 'Pass';
     else line.text = kind === 'endTurn' ? 'End the week' : kind === 'truckOrder' ? 'Truck order' : 'Supply order';
 
-    const sideLevel = kind === 'supplyOrder' || kind === 'truckOrder' || kind === 'pass' || kind === 'endTurn';
+    const sideLevel = kind === 'supplyOrder' || kind === 'truckOrder' || kind === 'stockDump' || kind === 'pass' || kind === 'endTurn';
     const owner = sideLevel ? null : id;
     const last = groups[groups.length - 1];
     if (last && owner !== null && last.id === owner) last.lines.push(line);
@@ -355,6 +375,7 @@ export function describePlan(campaign: Campaign | null, turn: number, orders: Pl
       const name =
         kind === 'supplyOrder' ? 'Supply order'
         : kind === 'truckOrder' ? 'Truck order'
+        : kind === 'stockDump' ? 'Stock dump'
         : owner !== null ? nameOf(owner)
         : sideLevel ? '' : 'Unnamed unit';
       groups.push({ id: owner, name, unit: owner !== null ? units.get(owner) ?? null : null, lines: [line] });

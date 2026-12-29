@@ -636,6 +636,66 @@ pub fn render_event(event: &Event) -> Option<MemoryEvent> {
                 render_truck_assignments(assignments)
             ),
         ),
+        Event::DumpBuilt {
+            turn,
+            side,
+            hex,
+            capacity,
+        } => (
+            "dump-built",
+            Some(*turn),
+            Some(side.to_string()),
+            format!(
+                "Game-Turn {turn}: {side} built a forward supply dump at {} (capacity {capacity})",
+                render_hex(*hex)
+            ),
+        ),
+        Event::DumpStocked {
+            turn,
+            side,
+            from,
+            to,
+            amount,
+            stock,
+        } => (
+            "dump-stocked",
+            Some(*turn),
+            Some(side.to_string()),
+            format!(
+                "Game-Turn {turn}: {side} moved {amount} supply points from {} to the forward dump at {} ({stock} in dump)",
+                render_hex(*from),
+                render_hex(*to)
+            ),
+        ),
+        Event::DumpStock {
+            turn,
+            side,
+            hex,
+            stock,
+        } => (
+            "dump-stock",
+            Some(*turn),
+            Some(side.to_string()),
+            format!(
+                "Game-Turn {turn}: {side} forward dump at {} holds {stock} supply points",
+                render_hex(*hex)
+            ),
+        ),
+        Event::DumpLost {
+            turn,
+            side,
+            by,
+            hex,
+            stock,
+        } => (
+            "dump-lost",
+            Some(*turn),
+            Some(side.to_string()),
+            format!(
+                "Game-Turn {turn}: {by} overran {side}'s forward dump at {} and destroyed {stock} supply points",
+                render_hex(*hex)
+            ),
+        ),
         Event::SupplyCost {
             turn,
             side,
@@ -761,7 +821,9 @@ fn entities_of(event: &Event) -> Vec<String> {
             out.extend([unit(*attacker), unit(*defender)]);
         }
         Event::Retreat { unit: u, from, to, .. } => out.extend([unit(*u), hex(*from), hex(*to)]),
-        Event::DepotCaptured { hex: h, .. } => out.push(hex(*h)),
+        Event::DepotCaptured { hex: h, .. } | Event::DumpBuilt { hex: h, .. } => out.push(hex(*h)),
+        Event::DumpStock { hex: h, .. } | Event::DumpLost { hex: h, .. } => out.push(hex(*h)),
+        Event::DumpStocked { from, to, .. } => out.extend([hex(*from), hex(*to)]),
         Event::Elimination { unit: u, .. }
         | Event::Withdrawal { unit: u, .. }
         | Event::Supply { unit: u, .. }
@@ -808,6 +870,8 @@ fn entities_of(event: &Event) -> Vec<String> {
                     }
                 }
             }
+            Action::BuildDump { unit: u } => out.push(unit(*u)),
+            Action::StockDump { from, to, .. } => out.extend([hex(*from), hex(*to)]),
             _ => {}
         },
         _ => {}
@@ -832,6 +896,14 @@ fn render_action(action: &Action) -> String {
                 render_truck_assignments(assignments)
             )
         }
+        Action::BuildDump { unit } => {
+            format!("a forward supply dump built by unit {unit}")
+        }
+        Action::StockDump { from, to, points } => format!(
+            "a dump transfer of {points} supply points from {} to {}",
+            render_hex(*from),
+            render_hex(*to)
+        ),
         Action::Move { unit, path } => match path.last() {
             Some(hex) => format!("a move by unit {unit} to {}", render_hex(*hex)),
             None => format!("a move by unit {unit} with no path"),
@@ -910,8 +982,8 @@ fn event_belongs_to(event: &Event, side: Side, state: &GameState) -> bool {
     }
     match event {
         Event::GameStart { .. } | Event::Victory { .. } | Event::GameOver { .. } => true,
-        // Whoever lost the port knows it as well as whoever took it.
-        Event::DepotCaptured { .. } => true,
+        // Whoever lost the port or dump knows it as well as whoever took it.
+        Event::DepotCaptured { .. } | Event::DumpLost { .. } => true,
         // Tonnage delivered is Axis logistics, and the Allied player does not get
         // to read the enemy's supply columns for free.
         Event::Convoy { .. } => side == Side::Axis,
@@ -922,6 +994,9 @@ fn event_belongs_to(event: &Event, side: Side, state: &GameState) -> bool {
         | Event::SupplyOrder { side: s, .. }
         | Event::TruckOrder { side: s, .. }
         | Event::SupplyCost { side: s, .. }
+        | Event::DumpBuilt { side: s, .. }
+        | Event::DumpStocked { side: s, .. }
+        | Event::DumpStock { side: s, .. }
         | Event::Evaporation { side: s, .. }
         | Event::Elimination { side: s, .. }
         | Event::Withdrawal { side: s, .. }
@@ -989,6 +1064,8 @@ struct TurnDigest {
     supply_water_lost: u32,
     supply_strength_lost: u32,
     trucks_used: u32,
+    dumps_lost: u32,
+    dump_supply_lost: u32,
     pasta: u32,
     eliminated: Vec<String>,
 }
@@ -1035,6 +1112,10 @@ impl TurnDigest {
                 self.supply_water_lost += water_lost;
                 self.supply_strength_lost += strength_lost;
             }
+            DumpLost { stock, .. } => {
+                self.dumps_lost += 1;
+                self.dump_supply_lost += stock;
+            }
             Pasta { .. } => self.pasta += 1,
             Elimination { name, .. } => self.eliminated.push(name.clone()),
             _ => {}
@@ -1079,6 +1160,12 @@ impl TurnDigest {
         }
         if self.trucks_used > 0 {
             parts.push(format!("trucks used {}", self.trucks_used));
+        }
+        if self.dumps_lost > 0 {
+            parts.push(format!(
+                "forward dumps lost {} (supply {})",
+                self.dumps_lost, self.dump_supply_lost
+            ));
         }
         if self.pasta > 0 {
             parts.push(format!("pasta water {}", self.pasta));
@@ -1162,7 +1249,11 @@ impl MemorySession {
         st.next_seq += 1;
         st.buffer.push(row);
         st.entities.extend(anchors);
-        st.digest.observe(event);
+        // A dump overrun is in both sides' transcripts, but the weekly numbers
+        // count only the side that actually lost the dump.
+        if !matches!(event, Event::DumpLost { side, .. } if *side != self.side) {
+            st.digest.observe(event);
+        }
     }
 
     /// Send everything buffered so far in one request. A failed flush drops the
@@ -1315,6 +1406,8 @@ pub struct SupplySummary {
     pub water_lost: u32,
     pub strength_lost: u32,
     pub trucks_used: u32,
+    pub dumps_lost: u32,
+    pub dump_supply_lost: u32,
 }
 
 pub fn outcome_summary(
@@ -1361,6 +1454,12 @@ pub fn outcome_summary(
     }
     if supply.trucks_used > 0 {
         line.push_str(&format!(" Trucks used: {}.", supply.trucks_used));
+    }
+    if supply.dumps_lost > 0 || supply.dump_supply_lost > 0 {
+        line.push_str(&format!(
+            " Forward dumps lost: {} ({} supply points).",
+            supply.dumps_lost, supply.dump_supply_lost
+        ));
     }
     line
 }
@@ -1614,6 +1713,8 @@ mod tests {
                 water_lost: 3,
                 strength_lost: 2,
                 trucks_used: 4,
+                dumps_lost: 0,
+                dump_supply_lost: 0,
             },
         );
         assert!(
@@ -1640,6 +1741,31 @@ mod tests {
         assert!(row.text.contains("Ariete"), "{}", row.text);
         assert!(row.text.contains("no trucks"), "{}", row.text);
         assert!(row.text.contains("needed 4 supply points"), "{}", row.text);
+    }
+
+    #[test]
+    fn turn_digest_counts_forward_dump_losses() {
+        let mut digest = TurnDigest::default();
+        digest.observe(&Event::DumpLost {
+            turn: 3,
+            side: Side::Axis,
+            by: Side::Allied,
+            hex: Hex { q: 2, r: 14 },
+            stock: 12,
+        });
+        let line = digest.render(3);
+        assert!(line.contains("forward dumps lost 1 (supply 12)"), "{line}");
+
+        let event = Event::DumpLost {
+            turn: 3,
+            side: Side::Axis,
+            by: Side::Allied,
+            hex: Hex { q: 2, r: 14 },
+            stock: 12,
+        };
+        let row = render_event(&event).expect("rendered");
+        assert!(row.text.contains("overran Axis's forward dump"), "{}", row.text);
+        assert!(row.text.contains("destroyed 12 supply points"), "{}", row.text);
     }
 
     #[test]

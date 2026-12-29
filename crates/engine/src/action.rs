@@ -60,6 +60,13 @@ pub enum Action {
     TruckOrder {
         assignments: Vec<TruckAssignment>,
     },
+    /// Build a forward supply dump on the hex of one of the side's ground units.
+    #[serde(rename = "buildDump")]
+    BuildDump { unit: UnitId },
+    /// Move supply points from one of the side's depots into one of its forward
+    /// supply dumps.
+    #[serde(rename = "stockDump")]
+    StockDump { from: Hex, to: Hex, points: u32 },
     Pass,
     EndTurn,
 }
@@ -95,6 +102,9 @@ pub enum ActionErrorKind {
     /// A truck assignment named no target, both targets, zero points, a route
     /// that is not an owned depot, or more points than the weekly pool.
     InvalidAssignment,
+    /// A forward dump could not be built or stocked: no suitable unit or hex,
+    /// an existing depot, a non-dump target, zero points, or insufficient stock.
+    InvalidDump,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -192,6 +202,26 @@ mod tests {
         assert_eq!(out["assignments"][0]["unit"], 3);
         assert!(out["assignments"][0].get("route").is_none());
         assert_eq!(out["assignments"][1]["points"], 2);
+    }
+
+    #[test]
+    fn dump_actions_roundtrip() {
+        let build: Action = serde_json::from_str(r#"{"type":"buildDump","unit":4}"#)
+            .expect("deserialize buildDump");
+        assert!(matches!(build, Action::BuildDump { unit: 4 }));
+
+        let stock: Action = serde_json::from_str(
+            r#"{"type":"stockDump","from":{"q":2,"r":14},"to":{"q":8,"r":20},"points":12}"#,
+        )
+        .expect("deserialize stockDump");
+        match stock {
+            Action::StockDump { from, to, points } => {
+                assert_eq!(from, Hex { q: 2, r: 14 });
+                assert_eq!(to, Hex { q: 8, r: 20 });
+                assert_eq!(points, 12);
+            }
+            other => panic!("expected StockDump, got {other:?}"),
+        }
     }
 
     #[test]

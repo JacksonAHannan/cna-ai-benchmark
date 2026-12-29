@@ -38,6 +38,8 @@ const ORDER_ICON: Record<OrderKind, string> = {
   bomb: 'M10 2V11M6 7L10 11L14 7M3 17H17',
   supplyOrder: 'M3 7H17V17H3ZM3 7L10 3L17 7M7 11H13',
   truckOrder: 'M2 8H12V14H2ZM12 10H16L18 13V14H12ZM5 17A1.5 1.5 0 1 0 8 17A1.5 1.5 0 1 0 5 17ZM13 17A1.5 1.5 0 1 0 16 17A1.5 1.5 0 1 0 13 17Z',
+  buildDump: 'M3 17V8L10 3L17 8V17ZM7 17V11H13V17',
+  stockDump: 'M3 6H17V18H3ZM3 6L10 2L17 6M8 11H12M10 9V13',
   pass: 'M7 4V16M13 4V16',
   endTurn: 'M4 10L8 14L16 5',
 };
@@ -767,7 +769,8 @@ function CallPart({ part: { kind, text } }: { part: ThoughtPart }) {
 
 function LogPanel({ campaign, week, onPick, onClose }: { campaign: Campaign; week: number; onPick: (id: number) => void; onClose: () => void }) {
   const orders = weekOrders(campaign, week);
-  const { pasta, evaporation, cut, shortages, trucked, convoy } = weekUpkeep(campaign, week);
+  const { pasta, evaporation, cut, shortages, trucked, dumpLosses, convoy } = weekUpkeep(campaign, week);
+  const weekDumps = campaign.story.weeks[Math.min(week - 1, campaign.story.weeks.length - 1)]?.dumps ?? [];
   const units = campaign.frames[Math.min(week, campaign.frames.length - 1)].units;
   const fielded = new Set(units.map((u) => u.id));
   const names = new Map<number, string>();
@@ -815,6 +818,14 @@ function LogPanel({ campaign, week, onPick, onClose }: { campaign: Campaign; wee
   if (trucked.length) {
     upkeep.push([`${plural(trucked.length, 'unit')} supplied by truck`, trucked.join(', ')]);
   }
+  if (dumpLosses.length) {
+    upkeep.push([
+      `${plural(dumpLosses.length, 'forward dump')} lost`,
+      dumpLosses
+        .map((loss) => `${loss.name}${loss.by ? ` to the ${loss.by === 'Axis' ? 'Axis' : 'Allies'}` : ''}, ${plural(loss.stock, 'supply point')} lost`)
+        .join('; '),
+    ]);
+  }
   upkeep.push([
     `${units.length - cut.length} of ${plural(units.length, 'unit')} in supply`,
     cut.length ? `Cut off: ${cut.join(', ')}` : 'Every unit has a supply line.',
@@ -845,6 +856,11 @@ function LogPanel({ campaign, week, onPick, onClose }: { campaign: Campaign; wee
       <div className="log-row muted">Next week's Allied supply order: {supplyOrder('Allied')}</div>
       <div className="log-row muted">Next week's Axis truck order: {truckOrder('Axis')}</div>
       <div className="log-row muted">Next week's Allied truck order: {truckOrder('Allied')}</div>
+      {weekDumps.map((dump) => (
+        <div key={`${dump.side}:${dump.hex.q},${dump.hex.r}`} className="log-row muted">
+          {dump.side} forward dump at {whereabouts(campaign, dump.hex)}: {plural(dump.stock, 'supply point')}
+        </div>
+      ))}
       {upkeep.map(([title, text]) => (
         <details key={title} className="log-row muted">
           <summary>{title}</summary>
