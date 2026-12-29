@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { PlayerInfo, Side } from '../types';
 import type { Campaign } from '../campaign.ts';
 import { resultText, whereabouts } from '../campaign.ts';
-import { getJson, listPlayers, listScenarios, messageOf, scenarioChoiceLabel, sendJson, useLiveGame, useOpening, usePolled, useReplay } from '../data.ts';
+import { getJson, listPlayers, listScenarios, messageOf, scenarioChoiceLabel, sendJson, turnLimitSeconds, useLiveGame, useOpening, usePolled, useReplay } from '../data.ts';
 import type { GameRow, ReplayRow } from '../data.ts';
 import Picker from '../Picker';
 import { go, link } from '../route.ts';
@@ -92,6 +92,7 @@ function NewGame({ players }: { players: PlayerInfo[] }) {
   const [axis, setAxis] = useState('');
   const [allied, setAllied] = useState('');
   const [scenario, setScenario] = useState('');
+  const [turnLimit, setTurnLimit] = useState('');
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
   const scenarios = usePolled(listScenarios);
@@ -108,10 +109,20 @@ function NewGame({ players }: { players: PlayerInfo[] }) {
   }, [scenarios.value]);
 
   const start = async (): Promise<void> => {
+    const seconds = turnLimitSeconds(turnLimit);
+    if (seconds === undefined) {
+      setError('Time limit must be a whole number of seconds, or blank for unlimited.');
+      return;
+    }
     setStarting(true);
     setError('');
     try {
-      const { id } = await sendJson<{ id: number }>('POST', '/api/games', { allied, axis, scenario });
+      const { id } = await sendJson<{ id: number }>('POST', '/api/games', {
+        allied,
+        axis,
+        scenario,
+        turn_time_limit_secs: seconds,
+      });
       // A new game waits at its first week until it is told to play.
       await sendJson('POST', `/api/games/${id}/play`);
       go(link.live(id));
@@ -130,6 +141,17 @@ function NewGame({ players }: { players: PlayerInfo[] }) {
         <Picker className="field" label="Scenario" value={scenario} choices={scenarioChoices} onChange={setScenario} />
         <Picker className="field axis-text" label="Axis" value={axis} choices={choices} onChange={setAxis} />
         <Picker className="field allied-text" label="Allied" value={allied} choices={choices} onChange={setAllied} />
+        <label className="field">
+          Time limit per turn (seconds)
+          <input
+            type="number"
+            min="1"
+            step="1"
+            value={turnLimit}
+            placeholder="Unlimited"
+            onChange={(e) => setTurnLimit(e.target.value)}
+          />
+        </label>
         {(error || scenarios.error) && <Notice>{error || scenarios.error}</Notice>}
         <div className="actions">
           <button className="go" disabled={starting || !axis || !allied || !scenario} onClick={() => void start()}>

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { listPlayers, listScenarios, messageOf, scenarioChoiceLabel, sendJson, usePolled } from '../data.ts';
+import { listPlayers, listScenarios, messageOf, scenarioChoiceLabel, sendJson, turnLimitSeconds, usePolled } from '../data.ts';
 import type { TournamentInfo } from '../data.ts';
 import Picker from '../Picker';
 import { MEMORY, memoryMode } from '../league.ts';
@@ -37,6 +37,7 @@ export default function NewTournament() {
   const scenarios = usePolled(listScenarios);
   const [dropped, setDropped] = useState<string[]>([]);
   const [scenario, setScenario] = useState('');
+  const [turnLimit, setTurnLimit] = useState('');
   const [bothSides, setBothSides] = useState(true);
   const [keepMemory, setKeepMemory] = useState(true);
   const [starting, setStarting] = useState(false);
@@ -53,6 +54,11 @@ export default function NewTournament() {
   const each = bothSides ? 2 * (n - 1) : n - 1;
 
   const start = async (): Promise<void> => {
+    const seconds = turnLimitSeconds(turnLimit);
+    if (seconds === undefined) {
+      setFailure('Time limit must be a whole number of seconds, or blank for unlimited.');
+      return;
+    }
     setStarting(true);
     setFailure('');
     try {
@@ -61,6 +67,7 @@ export default function NewTournament() {
         scenario: chosenScenario,
         both_sides: bothSides,
         keep_memory: keepMemory,
+        turn_time_limit_secs: seconds,
       });
       go(link.tournament(t.id));
     } catch (e) {
@@ -78,6 +85,17 @@ export default function NewTournament() {
           {error && <Notice>{error}</Notice>}
           {scenarios.error && <Notice>{scenarios.error}</Notice>}
           <Picker className="field" label="Scenario" value={chosenScenario} choices={scenarioChoices} onChange={setScenario} />
+          <label className="field">
+            Time limit per turn (seconds)
+            <input
+              type="number"
+              min="1"
+              step="1"
+              value={turnLimit}
+              placeholder="Unlimited, applies to every game"
+              onChange={(e) => setTurnLimit(e.target.value)}
+            />
+          </label>
           <div>
             <div className="picker-head">
               <h2>Players</h2>

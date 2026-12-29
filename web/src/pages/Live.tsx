@@ -475,6 +475,8 @@ function GameStatus({ source }: { source: GameSource }) {
     return () => clearInterval(timer);
   }, [since]);
   const phase = phaseOf(source);
+  const lastCall = source.calls[source.calls.length - 1];
+  const forced = Boolean(planning && lastCall?.side === planning.side && lastCall.parts.some((part) => part.kind === 'forced'));
   const seconds = since === undefined ? 0 : Math.max(0, Math.floor((now - since) / 1000));
   return (
     <div className="game-status">
@@ -486,11 +488,13 @@ function GameStatus({ source }: { source: GameSource }) {
             {PHASE[phase]}
           </span>
           <span aria-hidden="true">, {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</span>
-          {seconds >= 60 && phase === 'waiting' && <div>A call that times out is tried once more, then the turn is skipped.</div>}
+          {forced && <div role="status">The time limit is up: {names[planning.side]} was asked to decide now.</div>}
+          {source.timeLimitSecs == null && seconds >= 60 && phase === 'waiting' && <div>A call that times out is tried once more, then the turn is skipped.</div>}
         </div>
       ) : (
         control?.waiting && <div role="status">The game is paused.</div>
       )}
+      {source.timeLimitSecs != null && <div>Thinking time limit: {source.timeLimitSecs} seconds per turn.</div>}
       {failure && <div className="game-failure">{names[failure.side]} sent no plan and lost the turn: {failure.reason.slice(0, 240)}</div>}
     </div>
   );
@@ -743,6 +747,7 @@ function UnitMark({ kind = '', width }: { kind?: string; width: number }) {
 function CallPart({ part: { kind, text } }: { part: ThoughtPart }) {
   if (kind === 'thinking') return <p className="call-thinking">{text.trim()}</p>;
   if (kind === 'retrying') return <p className="muted">The connection failed, so it was asked again: {text}</p>;
+  if (kind === 'forced') return <p className="call-forced">{text}</p>;
   if (kind === 'failed') return <p className="game-failure">No usable plan: {text.slice(0, 400)}</p>;
   if (!text) return null;
   return (

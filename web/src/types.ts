@@ -162,7 +162,7 @@ export interface ControlInfo {
 
 /** A piece of a model call. `asked` opens a call; its text is the full input prompt. */
 export interface ThoughtPart {
-  kind: 'asked' | 'thinking' | 'reply' | 'retrying' | 'failed';
+  kind: 'asked' | 'thinking' | 'reply' | 'retrying' | 'forced' | 'failed';
   text: string;
 }
 export interface ModelCall {
@@ -196,6 +196,7 @@ export type WsMessage =
       type: 'snapshot';
       scenario: string;
       horizon: number;
+      turn_time_limit_secs?: number | null;
       map: GameMap;
       objectives: Hex[];
       depots: DepotView[];

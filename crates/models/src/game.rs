@@ -3,12 +3,14 @@
 //! player actually submitted. Used by both the headless benchmark and the
 //! live-spectate server so the rules-of-play stay in one place.
 
+use crate::clock::TurnClock;
 use crate::memory::{outcome_summary, outcome_text, MemorySession};
 use crate::record::{obs_hash, stable_hash, Decision, GameRecord, Participant, RejectedAction};
 use crate::record::RECORD_VERSION;
 use crate::{Agent, ModelError};
 use cna_engine::{Action, ActionError, ActionErrorKind, Event, GameState, Observation, Phase, Role, Side, UnitId};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// A pause point in the game loop. The driver calls this before every plan
 /// submission; a live server uses it to wait for the viewer between turns,
@@ -155,6 +157,7 @@ impl RunResult {
             scenario: self.state.scenario_name.clone(),
             seed: self.state.seed,
             horizon: self.state.turn_horizon,
+            turn_time_limit_secs: None,
             allied,
             axis,
             winner: self.stats.winner,
@@ -289,6 +292,7 @@ impl Submission {
             rejected,
             ended_turn,
             implicit: self.implicit,
+            forced: false,
             model_error,
         }
     }
@@ -331,11 +335,36 @@ pub async fn run_streaming_with_memory(
 /// The same driver with a pause gate before every plan submission. A gate is
 /// how the live spectator steps through a game without a second rules loop.
 pub async fn run_streaming_with_control(
+    state: GameState,
+    allied: Arc<dyn Agent>,
+    axis: Arc<dyn Agent>,
+    memory: &[Arc<MemorySession>],
+    gate: Option<Arc<dyn TurnGate>>,
+    on_events: impl FnMut(&[Event], &GameState),
+    on_decision: impl FnMut(&Decision),
+) -> RunResult {
+    run_streaming_with_time_limit(
+        state,
+        allied,
+        axis,
+        memory,
+        gate,
+        None,
+        on_events,
+        on_decision,
+    )
+    .await
+}
+
+/// The same driver with a thinking-time budget for each side's turn.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_streaming_with_time_limit(
     mut state: GameState,
     allied: Arc<dyn Agent>,
     axis: Arc<dyn Agent>,
     memory: &[Arc<MemorySession>],
     gate: Option<Arc<dyn TurnGate>>,
+    turn_time_limit: Option<Duration>,
     mut on_events: impl FnMut(&[Event], &GameState),
     on_decision: impl FnMut(&Decision),
 ) -> RunResult {
@@ -368,6 +397,7 @@ pub async fn run_streaming_with_control(
             axis.as_ref()
         };
 
+        let clock = TurnClock::new(turn_time_limit);
         let mut plans = 0usize;
         let mut feedback: Option<ActionError> = None;
 
@@ -377,10 +407,14 @@ pub async fn run_streaming_with_control(
             }
 
             if let Some(gate) = &gate {
-                if unless_cancelled(&Some(gate.clone()), gate.before_plan(state.turn, state.stage))
-                    .await
-                    .is_none()
-                {
+                clock.pause();
+                let allowed = unless_cancelled(
+                    &Some(gate.clone()),
+                    gate.before_plan(state.turn, state.stage),
+                )
+                .await;
+                clock.resume();
+                if allowed.is_none() {
                     break 'game;
                 }
             }
@@ -397,25 +431,33 @@ pub async fn run_streaming_with_control(
             // is a lost turn, not a decision, so ask once more before recording it
             // - over 111 turns a flaky gateway otherwise fills the record with
             // endTurns and the game measures nothing.
+            let clock_for_call = clock.clone();
             let asked = unless_cancelled(&gate, async {
-                let attempt = agent.act_with_context(&obs, feedback.as_ref(), None).await;
+                let attempt = agent
+                    .act_with_clock(&obs, feedback.as_ref(), None, clock_for_call.clone())
+                    .await;
                 let nudge = match &attempt {
                     // An empty array under load is the gateway shedding work, not the
                     // model declining: back off before asking again.
-                    Ok(plan) if plan.is_empty() => EMPTY_PLAN_NUDGE,
+                    Ok(plan) if plan.is_empty() && !clock_for_call.expired() => EMPTY_PLAN_NUDGE,
                     // Malformed JSON is the same kind of accident - a note with a raw
                     // newline in it, a truncated array - and the same cure: ask once
                     // more, saying what was wrong, instead of losing the turn.
-                    Err(e) if e.is_parse_error() => MALFORMED_PLAN_NUDGE,
+                    Err(e) if e.is_parse_error() && !clock_for_call.expired() => {
+                        MALFORMED_PLAN_NUDGE
+                    }
                     _ => return attempt,
                 };
-                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                clock_for_call.pause();
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                clock_for_call.resume();
                 agent
-                    .act_with_context(&obs, feedback.as_ref(), Some(nudge))
+                    .act_with_clock(&obs, feedback.as_ref(), Some(nudge), clock_for_call.clone())
                     .await
             })
             .await;
             let Some(attempt) = asked else { break 'game };
+            let forced_plan = clock_for_call.take_forced_plan();
             let plan = match attempt {
                 Ok(p) if !p.is_empty() => p,
                 Ok(_) => {
@@ -480,7 +522,9 @@ pub async fn run_streaming_with_control(
             // Remember the refused action before the decision consumes the list: the
             // next prompt explains what this unit could have reached instead.
             let refused_action = rejected.last().map(|row| row.action.clone());
-            sink.decision(at.decision(plan, accepted, rejected, ended, None));
+            let mut decision = at.decision(plan, accepted, rejected, ended, None);
+            decision.forced = forced_plan;
+            sink.decision(decision);
             seq += 1;
             // A refusal code is a diagnosis without a prescription. When a move is
             // refused, say which hexes this unit could have reached instead: the
@@ -510,7 +554,7 @@ pub async fn run_streaming_with_control(
                 },
                 None => error,
             });
-            if ended || !acted || state.is_over() {
+            if ended || !acted || state.is_over() || clock.expired() {
                 break;
             }
         }
