@@ -13,7 +13,8 @@ const events: DigestEvent[] = [
   { type: 'illegalAction', turn: 7, side: 'Axis', error: 'ImpassableHex: hex is impassable' },
   { type: 'evaporation', turn: 7, side: 'Axis', amount: 9, rate_percent: 6 },
   { type: 'evaporation', turn: 7, side: 'Allied', amount: 14, rate_percent: 9 },
-  { type: 'supply', turn: 7, side: 'Axis', name: 'Pavia', status: 'outOfSupply' },
+  { type: 'supply', turn: 7, side: 'Axis', name: 'Pavia', status: 'outOfSupply', reason: 'noOrder', demand: 4 },
+  { type: 'supplyCost', turn: 7, side: 'Axis', name: 'Pavia', water_lost: 1, strength_lost: 1 },
   { type: 'supply', turn: 7, side: 'Allied', name: '7th Armoured', status: 'inSupply' },
   { type: 'elimination', turn: 7, name: 'WDF 7th Medium Arty' },
   { type: 'pasta', turn: 7, unit: 6, note: 'extra water demand' },
@@ -29,6 +30,10 @@ test('a digest keeps the numbers a summary would round away', () => {
   assert.deepEqual(digest.refusals, { InvalidTarget: 2, ImpassableHex: 1 });
   assert.deepEqual(digest.evaporated, { Axis: 9, Allied: 14 });
   assert.deepEqual(digest.outOfSupply, { Axis: 1 });
+  assert.deepEqual(digest.shortageReasons, { noOrder: 1 });
+  assert.deepEqual(digest.shortageUnits, ['Pavia (noOrder)']);
+  assert.equal(digest.supplyWaterLost, 1);
+  assert.equal(digest.supplyStrengthLost, 1);
   assert.deepEqual(digest.eliminated, ['WDF 7th Medium Arty']);
   assert.equal(digest.pastaDraws, 1);
 });
@@ -39,6 +44,10 @@ test('the rendered line is readable and quotable', () => {
   assert.match(line, /convoy 16,000 t/);
   assert.match(line, /refusals 3 \(InvalidTarget 2, ImpassableHex 1\) orders/);
   assert.match(line, /evaporated 23 \(Allied 14, Axis 9\) fuel/);
+  assert.match(line, /out of supply 1 \(Axis 1\) unit-reports/);
+  assert.match(line, /shortage reasons 1 \(noOrder 1\) unit-reports/);
+  assert.match(line, /shortages Pavia \(noOrder\)/);
+  assert.match(line, /supply cost water 1 strength 1/);
   assert.match(line, /eliminated WDF 7th Medium Arty/);
   assert.doesNotMatch(line, /999/, 'events from another week must not leak in');
 });

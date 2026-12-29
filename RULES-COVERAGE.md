@@ -25,12 +25,13 @@ implemented.
 | Hex movement + terrain costs | faithful | Exact §8.37 chart: full terrain set (clear/gravel, desert, rough, mountain, salt marsh, heavy vegetation, delta, swamp, escarpment) + motorized/non-motorized costs + assault-defense shifts |
 | Fuel evaporation per turn | faithful | 6% baseline / 9% Commonwealth through Aug 1941, rounded down (research-corrected §49.3); hot-weather +5% and depot-stock evaporation not modeled |
 | Italian extra water demand ("pasta rule") | faithful | +1 water for Italian battalions; waterless units can't move/attack, defend at half strength |
-| Supply: fuel/ammo/stores/water | faithful | 4 resources, per-depot stock depleted by draw, resource weights (§54.5), truck/dump/rail chart data |
-| Water sources | faithful | Oases and major cities provide unlimited water (§52); wells/pipelines pending |
-| Truck delivery | faithful | Truck points extend supply delivery beyond trace range (§54), replenished weekly |
+| Supply: fuel/ammo/stores/water | approximated | 4 resources, per-depot stock depleted by draw, resource weights (§54.5), but supply is a player-directed priority order (no order means no supply) rather than full physical delivery; no forward dumps or truck routing yet |
+| Player-directed supply orders | approximated | Standing per-side ordered list of units; units left out go short with reason (`noOrder`, `noStock`, `noTrucks`, `outOfReach`), weekly forecast, and cost report; the opening week and new arrivals start with full stocks |
+| Water sources | approximated | Oases and major cities refill water in place (§52); wells, pipelines and water-drawing CP are pending |
+| Truck delivery | approximated | Truck points extend delivery beyond the depot's foot haul and are spent per truck-served unit, replenished weekly; no assignment to routes or formations yet |
 | Air: squadrons, refit, sorties | faithful | Squadron ready/reserve capacities (§35.23), refit table (§38.37), per-turn sorties |
 | Air: air-to-air, scramble, bombing, AA | faithful | TacAir kill table (§45.5), scramble by distance (§40.4), supply-dump bombing table (§41.5), flak bands + destroyed/aborted (§46) |
-| Naval: convoy tonnage + lanes | faithful | Monthly tonnage chart (§56.4–5), 6 lanes, port capacity and efficiency damage/recovery (§55.3) |
+| Naval: convoy tonnage + lanes | approximated | Monthly tonnage chart (§56.4–5) arrives weekly and is shared across ports by capacity; port capacity and efficiency damage/recovery use §55.3, but cargo mix, lane interdiction and shipping losses are not modelled |
 | Rear-area reinforcements on schedule | faithful | Reinforcement schedule is scenario data |
 | Fog-of-war: side intel + detection + air recon | faithful | Per-role *observation partition*; one Agent per side acts for all roles |
 | Team play (5v5) | faithful | Five roles per side (`Role::controls`), role-scoped observations, `run_streaming_team` loop |
@@ -43,7 +44,7 @@ implemented.
 | Subsystem | Status |
 |---|---|
 | Full ~1,800-counter roster and 9.5-ft map | faithful (full map loaded — 7,010/7,010 hexes — + playable `compass_scenario`; OB 1,162 named counters reconciled; non-combat markers remain as low-value refinement) |
-| Physical truck/dump/well/pipeline delivery | partial (per-depot stock, water sources, truck points done; pipeline construction pending) |
+| Physical truck/dump/well/pipeline delivery | partial (priority supply orders, per-depot stock, water sources and truck points done; truck route/formation assignment, forward dumps, convoy cargo mix, wells and pipeline construction pending) |
 | Dynamic morale check (§17.4 disorganization table) | pending (static per-unit morale −3..+3; shift = difference is wired) |
 | Per-role *agents* (5v5 Elo) | partial (role partition + team loop + `--teams` done; per-role Elo round-robin config pending) |
 | Client-side WASM engine for interactive replay | pending (Phase 1 = server-authoritative spectator) |
@@ -63,3 +64,6 @@ implemented.
 - **Tonnage units**: convoys convert the monthly chart tonnage to weekly supply points (1 point ≈ 1 ton)
   by dividing by four weeks to a month; there is no ÷500 scale. Full-map port capacities use the
   published §55.3 per-stage tonnage multiplied by the three Operations Stages in a week.
+- **Supply orders**: the printed game delivers supply physically from dumps, trucks, rail and aircraft.
+  The engine's standing unit priority order is an abstraction: unlisted units go short, and depot
+  reach is a truck-CP haul budget rather than a full route plan.

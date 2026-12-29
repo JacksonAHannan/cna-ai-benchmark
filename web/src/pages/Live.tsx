@@ -36,6 +36,7 @@ const ORDER_ICON: Record<OrderKind, string> = {
   attack: 'M4 4L16 16M16 4L4 16M3 13L7 17M17 13L13 17',
   airRecon: 'M2 10Q10 2 18 10Q10 18 2 10ZM10 8V12M8 10H12',
   bomb: 'M10 2V11M6 7L10 11L14 7M3 17H17',
+  supplyOrder: 'M3 7H17V17H3ZM3 7L10 3L17 7M7 11H13',
   pass: 'M7 4V16M13 4V16',
   endTurn: 'M4 10L8 14L16 5',
 };
@@ -710,7 +711,7 @@ function PlanCard({ text, side, turn, campaign, writing }: { text: string; side:
           <li key={i} className={group.name ? undefined : 'plan-close'}>
             {group.name && (
               <div className="plan-unit">
-                <span className="unit-counter" style={{ background: SIDE_COLOR[side] }}><UnitMark kind={group.unit?.kind} width={24} /></span>
+                {group.unit && <span className="unit-counter" style={{ background: SIDE_COLOR[side] }}><UnitMark kind={group.unit.kind} width={24} /></span>}
                 <strong>{group.name}</strong>
               </div>
             )}
@@ -760,14 +761,36 @@ function CallPart({ part: { kind, text } }: { part: ThoughtPart }) {
 
 function LogPanel({ campaign, week, onPick, onClose }: { campaign: Campaign; week: number; onPick: (id: number) => void; onClose: () => void }) {
   const orders = weekOrders(campaign, week);
-  const { pasta, evaporation, cut, convoy } = weekUpkeep(campaign, week);
+  const { pasta, evaporation, cut, shortages, convoy } = weekUpkeep(campaign, week);
   const units = campaign.frames[Math.min(week, campaign.frames.length - 1)].units;
   const fielded = new Set(units.map((u) => u.id));
+  const names = new Map<number, string>();
+  for (const u of campaign.scene.units ?? []) names.set(u.id, u.name);
+  for (const u of units) names.set(u.id, u.name);
+  const supplyOrder = (side: Side): string => {
+    const facts = campaign.story.weeks[Math.min(week - 1, campaign.story.weeks.length - 1)]?.sides[side];
+    const order = facts?.supply_order ?? [];
+    return order.length ? order.map((id) => names.get(id) ?? `unit ${id}`).join(' → ') : 'none';
+  };
   const upkeep: [string, string][] = [];
   if (pasta.length) upkeep.push([`${plural(pasta.length, 'unit')} drew extra water for pasta`, pasta.join(', ')]);
   if (evaporation.length) {
     const total = evaporation.reduce((sum, e) => sum + e.amount, 0);
     upkeep.push([`${plural(total, 'point')} of fuel lost to evaporation`, evaporation.map((e) => `${e.subject} (${e.amount})`).join(', ')]);
+  }
+  if (shortages.length) {
+    upkeep.push([
+      `${plural(shortages.length, 'unit')} went short`,
+      shortages
+        .map((s) => {
+          const cost = [
+            s.waterLost ? `${plural(s.waterLost, 'water')}` : '',
+            s.strengthLost ? `${plural(s.strengthLost, 'strength step')}` : '',
+          ].filter(Boolean).join(' and ');
+          return `${s.name}: ${s.reason}${s.demand ? `, needed ${s.demand}` : ''}${cost ? `, lost ${cost}` : ''}`;
+        })
+        .join('; '),
+    ]);
   }
   upkeep.push([
     `${units.length - cut.length} of ${plural(units.length, 'unit')} in supply`,
@@ -795,6 +818,8 @@ function LogPanel({ campaign, week, onPick, onClose }: { campaign: Campaign; wee
           <div key={i} className="log-row">{body}</div>
         );
       })}
+      <div className="log-row muted">Axis supply order: {supplyOrder('Axis')}</div>
+      <div className="log-row muted">Allied supply order: {supplyOrder('Allied')}</div>
       {upkeep.map(([title, text]) => (
         <details key={title} className="log-row muted">
           <summary>{title}</summary>

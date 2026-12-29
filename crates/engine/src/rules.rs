@@ -59,6 +59,7 @@ impl GameState {
             Action::SetPlan { unit, goal, note } => {
                 self.plans.insert(unit, crate::state::Plan { goal, note, turn: self.turn });
             }
+            Action::SupplyOrder { units } => self.resolve_supply_order(side, &units),
             Action::Pass => {}
             Action::EndTurn => self.end_side_turn(),
         }
@@ -79,6 +80,7 @@ impl GameState {
             }
             Action::Bomb { squadron, target } => self.validate_bomb(side, *squadron, *target),
             Action::SetPlan { unit, goal, .. } => self.validate_plan(side, *unit, *goal),
+            Action::SupplyOrder { units } => self.validate_supply_order(side, units),
             Action::Pass | Action::EndTurn => Ok(()),
         }
     }
@@ -101,6 +103,46 @@ impl GameState {
             return Err(ActionError::new(ActionErrorKind::UnknownHex, "goal is off the map"));
         }
         Ok(())
+    }
+
+    /// A supply order names the units this side wants fed, in priority order.
+    /// It is a standing order, not a move: empty is allowed (and leaves every
+    /// unit short), but every id must be a live unit of the submitting side.
+    fn validate_supply_order(&self, side: Side, units: &[UnitId]) -> Result<(), ActionError> {
+        for &unit_id in units {
+            let unit = self
+                .units
+                .get(&unit_id)
+                .ok_or_else(|| ActionError::new(ActionErrorKind::UnknownUnit, "unknown unit"))?;
+            if unit.eliminated() {
+                return Err(ActionError::new(
+                    ActionErrorKind::EliminatedUnit,
+                    "unit is eliminated",
+                ));
+            }
+            if unit.side != side {
+                return Err(ActionError::new(
+                    ActionErrorKind::NotYourUnit,
+                    "not your unit",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn resolve_supply_order(&mut self, side: Side, units: &[UnitId]) {
+        let mut order = Vec::new();
+        for &unit in units {
+            if !order.contains(&unit) {
+                order.push(unit);
+            }
+        }
+        self.supply_orders.insert(side, order.clone());
+        self.log.push(Event::SupplyOrder {
+            turn: self.turn,
+            side,
+            units: order,
+        });
     }
 
     // ---- movement ----

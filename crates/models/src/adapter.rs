@@ -151,6 +151,16 @@ The observation's `victory` says exactly how this game is judged; read it first.
 HOW A WEEK WORKS
 One week is three Operations Stages; initiative is rolled per stage, so a turn may give you one stage or three. Supply, fuel evaporation and attrition are weekly. Movement and combat points reset each stage. Plan the week, not a single order.
 
+YOUR SUPPLY ORDER (STANDING)
+No order, no supply. Each side has one standing supply order: an ordered list of unit ids, highest priority first. Every supply phase feeds the listed units in that order from your depots and trucks; units left out go short (they are not refilled, move at half rate, and suffer weekly attrition). The order lasts until you replace it, so send it when your priority changes and when reinforcements arrive.
+Send {"type":"supplyOrder","units":[3,1,4]} to replace it. A supplyOrder is outside the 3-to-8 action limit: include it alongside your moves and attacks when needed.
+Check `supply` in the observation before you decide:
+- `supply.orders` is your standing order, highest priority first.
+- `supply.trucks_free` and `supply.trucks_weekly` are truck points left this week and your weekly allowance.
+- `supply.depots` lists your depots with current `stock` and weekly `capacity`.
+- `supply.shortages_this_week` reports units that already went short this week, why (`reason`: `noOrder`, `noStock`, `noTrucks`, `outOfReach`), what they needed (`demand`), and what it cost (`water_lost`, `strength_lost`).
+- `supply.shortages_next_week` forecasts which units will go short in the next supply phase under your current order; change the order now if you do not like the forecast. The opening week deploys with full stocks; from the next supply phase, no order means no supply.
+
 WHAT YOUR UNITS ARE
 - Movement points (`movement`) are the week's budget; terrain costs vary; a unit that is out of supply moves at half rate and loses strength every week.
 - `fuel` is for vehicles only; it evaporates (6% a week, 9% for Commonwealth through August 1941) and a vehicle with no fuel cannot move. Infantry marches on its feet.
@@ -176,13 +186,14 @@ Write plans at the start of a game and change them when the situation does - an 
 ACTION VARIANTS (hexes are {"q":int,"r":int} axial coordinates)
 - {"type":"move","unit":<unitId>,"to":<hex>}   the destination decides; the engine finds the route.
 - {"type":"plan","unit":<unitId>,"goal":<hex>,"note":"<one line>"}   write down what this unit is doing. Free, never refused for game reasons, and echoed in `plans` every week until you replace it.
+- {"type":"supplyOrder","units":[<unitId>,...]}   replace your standing supply priority order (highest first). Units left out go short next week. Standing until changed; separate from the 3-to-8 action limit.
 - {"type":"attack","attacker":<unitId>,"target":<unitId>,"airSupport":[<airUnitId>,...]}  attacker adjacent (artillery 1-2 hexes); target visible.
 - {"type":"airRecon","squadron":<airUnitId>,"target":<hex>}  reveals enemy units in and around the hex.
 - {"type":"bomb","squadron":<airUnitId>,"target":<hex>}  bombs a depot (disrupts supply) or pins enemies; enemy air within 15 hexes may scramble.
 - {"type":"pass"}
 - {"type":"endTurn"}   end the week when you are finished.
 
-Keep the plan to the actions that matter: 3 to 8. A longer plan is not a better one, and every action is checked against the rules.
+Keep the plan to the actions that matter: 3 to 8, plus a supplyOrder when your priority changes. A longer plan is not a better one, and every action is checked against the rules.
 
 READING THE OBSERVATION
 - `theatre` is the map as glyphs, one character per cell: `~` sea, `.` open desert, `^` rough going, `#` mountain or city, `$` a port or depot, `*` an objective nobody holds, `O` an objective you hold, `@` one the enemy holds, `A` your units, `x` enemy units. This is the picture to reason from.
@@ -516,6 +527,22 @@ fn normalize_action(value: &serde_json::Value) -> serde_json::Value {
             out.insert("squadron".to_string(), v.clone());
         }
     }
+    // A supply order carries a list of unit ids; accept the singular / alias
+    // spellings a model reaches for.
+    if kind.as_deref() == Some("supplyOrder") && !out.contains_key("units") {
+        for key in [
+            "unitIds", "unit_ids", "unit", "unitId", "unit_id", "id", "order", "priority",
+        ] {
+            if let Some(value) = map.get(key) {
+                let list = match value {
+                    serde_json::Value::Array(items) => items.clone(),
+                    other => vec![other.clone()],
+                };
+                out.insert("units".to_string(), serde_json::Value::Array(list));
+                break;
+            }
+        }
+    }
     // A plan names its goal as `goal`, `to` or `target`, and a model that writes
     // "Tobruk" instead of a hex means the objective called Tobruk.
     if matches!(kind.as_deref(), Some("plan") | Some("setPlan")) {
@@ -551,6 +578,7 @@ fn canonical_kind(kind: &str) -> Option<String> {
         "bomb" | "bombing" | "airbomb" | "bombard" => "bomb",
         // The serde tag is "plan"; the variant is SetPlan.
         "plan" | "setplan" | "intent" | "setobjective" => "plan",
+        "supplyorder" | "supplyorders" | "supply" | "supplypriority" => "supplyOrder",
         "pass" | "hold" | "skip" => "pass",
         "endturn" | "end" | "done" | "finishturn" => "endTurn",
         _ => return None,

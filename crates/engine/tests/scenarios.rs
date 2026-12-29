@@ -84,7 +84,7 @@ fn no_scenario_destroys_a_unit_before_turn_one() {
             .collect();
         assert!(
             dead.is_empty(),
-            "{id}: {dead:?} died in the opening supply phase, before either player moved"
+            "{id}: {dead:?} died before either player moved"
         );
     }
 }

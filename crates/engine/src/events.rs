@@ -4,7 +4,7 @@
 use crate::action::Action;
 use crate::map::Hex;
 use crate::side::Side;
-use crate::unit::{UnitId, UnitType};
+use crate::unit::{SupplyShortageReason, UnitId, UnitType};
 use crate::victory::{Outcome, VictoryReason};
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +31,27 @@ pub enum Event {
         unit: UnitId,
         name: String,
         status: String,
+        /// Why the unit got no supply; absent when it was supplied.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<SupplyShortageReason>,
+        /// Supplies the unit needed; 0 when supplied.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        demand: u32,
+    },
+    /// A side replaced its standing supply priority order.
+    SupplyOrder {
+        turn: u32,
+        side: Side,
+        units: Vec<UnitId>,
+    },
+    /// What a week without supply cost one unit.
+    SupplyCost {
+        turn: u32,
+        side: Side,
+        unit: UnitId,
+        name: String,
+        water_lost: u32,
+        strength_lost: u32,
     },
     /// Weekly Axis convoy tonnage delivered by sea.
     Convoy {
@@ -151,6 +172,10 @@ pub enum Event {
     GameOver {
         outcome: Outcome,
     },
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

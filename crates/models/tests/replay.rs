@@ -2,7 +2,7 @@
 //! and a tampered record is refused rather than obeyed.
 
 use async_trait::async_trait;
-use cna_engine::{default_scenario, Action, ActionError, GameState, Hex, Observation};
+use cna_engine::{default_scenario, Action, ActionError, GameState, Hex, Observation, Side};
 use cna_models::{run_streaming, Agent, ModelError, Participant};
 
 struct Scripted {
@@ -130,4 +130,34 @@ async fn a_tampered_record_is_refused() {
         cna_models::replay(&record, |_| {}),
         Err(cna_models::ReplayError::TooOld { .. })
     ));
+}
+
+#[tokio::test]
+async fn a_supply_order_replays_and_stands_into_the_next_week() {
+    let mut scenario = default_scenario();
+    scenario.turn_horizon = 2;
+    let state = GameState::new(scenario, 7);
+    let mut ids: Vec<u16> = state
+        .units
+        .values()
+        .filter(|u| u.side == Side::Allied && !u.eliminated())
+        .map(|u| u.id)
+        .collect();
+    ids.sort_unstable();
+    let allied = scripted(
+        "ordered",
+        vec![vec![Action::SupplyOrder { units: ids }, Action::EndTurn]],
+    );
+    let axis = scripted("passer", vec![vec![Action::EndTurn]]);
+    let result = run_streaming(state, allied, axis, |_e, _s| {}, |_d| {}).await;
+    let record = result.into_record(Participant::named("ordered"), Participant::named("passer"));
+    assert!(record.events.iter().any(|event| matches!(
+        event,
+        cna_engine::Event::SupplyOrder { side: Side::Allied, .. }
+    )));
+    let replayed = cna_models::replay(&record, |_| {}).expect("supply orders replay");
+    assert_eq!(
+        serde_json::to_value(&replayed.events).unwrap(),
+        serde_json::to_value(&record.events).unwrap()
+    );
 }

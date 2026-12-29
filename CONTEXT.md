@@ -36,8 +36,12 @@ must be brought in line with this file.
   `Commonwealth`, `German`, `Italian`), Type (`Armor`, `Motorized`, `Infantry`, `Artillery`, `Air`),
   Strength (steps), movement allowance, fuel capacity (mobile units), and water demand.
 - **Strength** / **Step**: a unit's combat power / remaining step losses.
-- **Supply Status**: `InSupply` (traces a valid line to a friendly Depot) vs `OutOfSupply`. Supply is
-  recomputed each Supply phase; it gates movement rate and attrition.
+- **Supply Status**: `InSupply` (listed in the side's **Supply Order** and reachable from a stocked
+  friendly Depot, by road or truck) vs `OutOfSupply`. Units not listed in the standing order go short;
+  supply is recomputed each Supply phase and gates movement rate and attrition.
+- **Supply Order**: a side's standing priority list of unit ids (`Action::SupplyOrder`), highest first.
+  It lasts until replaced; unlisted units go short with a reported reason (`noOrder`, `noStock`,
+  `noTrucks`, `outOfReach`). Trucks and depot stock are spent in priority order.
 - **Fuel**: carried by mobile units and depots. Consumed by movement; **Evaporation** reduces it each turn.
 - **Water**: supply abstracted as water; **Italian** infantry carry a higher water demand to reflect the
   *pasta rule*.
@@ -56,7 +60,7 @@ must be brought in line with this file.
 ## Actions & correctness
 
 - **Action**: a structured, JSON-serializable instruction submitted by an Agent. Variants: `Move`,
-  `Attack`, `AirSupport`, `AirRecon`, `Pass`, `EndTurn`.
+  `Attack`, `AirSupport`, `AirRecon`, `SetPlan`, `SupplyOrder`, `Pass`, `EndTurn`.
 - **Legality**: whether an Action passes engine validation. Illegal actions are rejected with an error
   that is fed back to the Agent (bounded retries). Legality rate is benchmark telemetry.
 - **Validation**: the engine is the *sole authority* on game truth. Agents cannot mutate state directly;

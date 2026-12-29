@@ -554,9 +554,26 @@ mod tests {
     use crate::map::{Map, Terrain};
     use crate::scenario::{Scenario, UnitSpec};
     use crate::side::Nationality;
+    use crate::unit::UnitId;
 
     fn game(id: &str) -> GameState {
         GameState::new(Scenario::by_id(id).unwrap(), 7)
+    }
+
+    /// A competent player's standing order: every live unit of both sides,
+    /// in id order. Tests that advance weeks without playing orders use this so
+    /// they do not starve the board just to exercise another rule.
+    fn order_all_units(state: &mut GameState) {
+        for side in [Side::Allied, Side::Axis] {
+            let mut ids: Vec<UnitId> = state
+                .units
+                .values()
+                .filter(|u| u.side == side && !u.eliminated())
+                .map(|u| u.id)
+                .collect();
+            ids.sort_unstable();
+            state.supply_orders.insert(side, ids);
+        }
     }
 
     /// Clear the board, then stand one supplied unit of `side` on each hex, largest
@@ -813,6 +830,10 @@ mod tests {
     #[test]
     fn capturing_a_port_flips_who_it_supplies_and_recapture_flips_it_back() {
         let (mut state, port, allied, axis) = port_supply_game();
+        state.turn = 2;
+        state.supply_orders.insert(Side::Allied, vec![allied]);
+        state.supply_orders.insert(Side::Axis, vec![axis]);
+        state.begin_week();
         assert_eq!(state.depot_owner(port), Some(Side::Axis));
         assert_eq!(state.units[&allied].supply, SupplyStatus::OutOfSupply);
         assert_eq!(state.units[&axis].supply, SupplyStatus::InSupply);
@@ -862,6 +883,7 @@ mod tests {
         let present = |s: &GameState| s.units.values().any(|u| u.name == "4th Indian Division");
         while state.turn < 15 {
             assert!(present(&state), "gone by turn {}", state.turn);
+            order_all_units(&mut state);
             let side = state.active;
             state.apply(side, &Action::EndTurn).unwrap();
         }
@@ -1001,6 +1023,7 @@ mod tests {
                 if state.game_over {
                     break;
                 }
+                order_all_units(&mut state);
                 let side = state.active;
                 state.apply(side, &Action::EndTurn).unwrap();
                 let landed: Vec<_> = state

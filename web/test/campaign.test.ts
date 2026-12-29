@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCampaign, heldArea, resultText, sideTotals, weekOrders, weekStory } from '../src/campaign.ts';
+import { buildCampaign, heldArea, resultText, sideTotals, weekOrders, weekStory, weekUpkeep } from '../src/campaign.ts';
 import type { Scene, RecordFile } from '../src/story.ts';
 
 const unit = (id: number, name: string, side: 'Axis' | 'Allied', q: number, r: number) => ({
@@ -55,6 +55,29 @@ test('orders name units and places and say why one was refused', () => {
   const rows = weekOrders(buildCampaign(scene, record), 1);
   assert.equal(rows[0].text, 'Ariete moves to Tobruk');
   assert.equal(rows[1].refused, 'the target was not adjacent');
+});
+
+test('supply orders and shortages appear in the weekly views', () => {
+  const withSupply: RecordFile = {
+    horizon: 10,
+    turns: 2,
+    winner: null,
+    decisions: [
+      { turn: 1, side: 'Axis', accepted: [{ type: 'supplyOrder', units: [1] }], ended_turn: true },
+      { turn: 2, side: 'Axis', ended_turn: true },
+    ],
+    events: [
+      { type: 'supply', turn: 2, side: 'Axis', unit: 1, name: 'Ariete', status: 'outOfSupply', reason: 'noStock', demand: 6 },
+      { type: 'supplyCost', turn: 2, side: 'Axis', unit: 1, name: 'Ariete', water_lost: 1, strength_lost: 1 },
+    ],
+  };
+  const c = buildCampaign(scene, withSupply);
+  assert.deepEqual(c.story.weeks[0].sides.Axis.supply_order, [1]);
+  assert.deepEqual(c.story.weeks[1].sides.Axis.supply_order, [1], 'standing order lasts until replaced');
+  assert.equal(weekOrders(c, 1)[0].text, 'Supply order: Ariete');
+  assert.deepEqual(weekUpkeep(c, 2).shortages, [
+    { name: 'Ariete', reason: 'no stock', demand: 6, waterLost: 1, strengthLost: 1 },
+  ]);
 });
 
 test('totals, chart and result wording', () => {

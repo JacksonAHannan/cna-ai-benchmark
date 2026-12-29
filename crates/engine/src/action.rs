@@ -33,6 +33,12 @@ pub enum Action {
         #[serde(default)]
         note: Option<String>,
     },
+    /// Replace the side's standing supply priority. Units are supplied in list
+    /// order; units left out go short. Lasts until changed.
+    #[serde(rename = "supplyOrder")]
+    SupplyOrder {
+        units: Vec<UnitId>,
+    },
     Pass,
     EndTurn,
 }
@@ -124,6 +130,19 @@ mod tests {
             Action::Attack { air_support, .. } => assert!(air_support.is_empty()),
             _ => panic!("expected Attack, got {action:?}"),
         }
+    }
+
+    #[test]
+    fn supply_order_roundtrip() {
+        let action: Action =
+            serde_json::from_str(r#"{"type":"supplyOrder","units":[3,1,2]}"#).expect("deserialize");
+        match &action {
+            Action::SupplyOrder { units } => assert_eq!(units, &vec![3, 1, 2]),
+            _ => panic!("expected SupplyOrder, got {action:?}"),
+        }
+        let out = serde_json::to_value(&action).unwrap();
+        assert_eq!(out["type"], "supplyOrder");
+        assert_eq!(out["units"], serde_json::json!([3, 1, 2]));
     }
 
     #[test]

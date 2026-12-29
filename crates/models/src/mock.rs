@@ -83,6 +83,15 @@ fn decide(obs: &Observation, failed: &HashSet<(UnitId, Hex)>) -> Action {
         return Action::EndTurn;
     }
 
+    // 0. The mock is a competent player: it orders supply for every live unit
+    // (in id order) whenever the standing order is missing one, then goes back
+    // to moving and attacking.
+    let mut own_ids: Vec<UnitId> = own.iter().map(|u| u.id).collect();
+    own_ids.sort_unstable();
+    if obs.supply.orders != own_ids {
+        return Action::SupplyOrder { units: own_ids };
+    }
+
     // 1. Attack any adjacent (or artillery-range) visible enemy.
     for u in &own {
         if u.kind == UnitType::Air {

@@ -8,7 +8,7 @@ import { hexDistance, whereabouts, worldX, worldY } from './campaign.ts';
 import type { Campaign, FrameUnit } from './campaign.ts';
 import type { Hex } from './types';
 
-export type OrderKind = 'move' | 'plan' | 'attack' | 'airRecon' | 'bomb' | 'pass' | 'endTurn';
+export type OrderKind = 'move' | 'plan' | 'attack' | 'airRecon' | 'bomb' | 'supplyOrder' | 'pass' | 'endTurn';
 
 export interface PlanOrder {
   kind: OrderKind;
@@ -17,6 +17,8 @@ export interface PlanOrder {
   target: Hex | number | string | null;
   note: string;
   airSupport: number[];
+  /** Supply order priority list, highest first. */
+  units: number[];
 }
 
 type Json = Record<string, unknown>;
@@ -27,6 +29,7 @@ const KINDS: Record<string, OrderKind> = {
   airrecon: 'airRecon', recon: 'airRecon', reconnaissance: 'airRecon', airreconn: 'airRecon',
   bomb: 'bomb', bombing: 'bomb', airbomb: 'bomb', bombard: 'bomb',
   plan: 'plan', setplan: 'plan', intent: 'plan', setobjective: 'plan',
+  supplyorder: 'supplyOrder', supplyorders: 'supplyOrder', supply: 'supplyOrder', supplypriority: 'supplyOrder',
   pass: 'pass', hold: 'pass', skip: 'pass',
   endturn: 'endTurn', end: 'endTurn', done: 'endTurn', finishturn: 'endTurn',
 };
@@ -57,12 +60,17 @@ function asOrder(o: Json): PlanOrder | null {
     : kind === 'plan' ? o.goal ?? o.to ?? o.target ?? o.destination
     : o.target ?? o.victim ?? o.defender;
   const actor = kind === 'attack' ? o.attacker : kind === 'airRecon' || kind === 'bomb' ? o.squadron : undefined;
+  const rawUnits = o.units ?? o.unitIds ?? o.unit_ids ?? o.unitId ?? o.unit_id ?? o.order ?? o.priority ?? o.unit ?? o.id;
+  const units = (Array.isArray(rawUnits) ? rawUnits : rawUnits == null ? [] : [rawUnits])
+    .map((n) => asId(n))
+    .filter((n): n is number => n !== null);
   return {
     kind,
-    unit: asId(actor ?? o.unit ?? o.unitId ?? o.unit_id ?? o.id),
+    unit: kind === 'supplyOrder' ? null : asId(actor ?? o.unit ?? o.unitId ?? o.unit_id ?? o.id),
     target: asTarget(target),
     note: typeof o.note === 'string' ? o.note.trim() : '',
     airSupport: Array.isArray(o.airSupport) ? o.airSupport.filter((n): n is number => typeof n === 'number') : [],
+    units,
   };
 }
 
@@ -272,9 +280,13 @@ export function describePlan(campaign: Campaign | null, turn: number, orders: Pl
   };
 
   const groups: PlanGroup[] = [];
-  for (const { kind, unit: id, target, note, airSupport } of orders) {
+  for (const { kind, unit: id, target, note, airSupport, units: priority } of orders) {
     const line: PlanLine = { kind, text: '', note, hexes: null, heading: null };
-    if (kind === 'move') {
+    if (kind === 'supplyOrder') {
+      line.text = priority.length
+        ? `Supply order: ${priority.map(nameOf).join(' → ')}`
+        : 'Supply order: none (all units go short)';
+    } else if (kind === 'move') {
       line.text = `Move to ${place(target)}`;
       const from = id !== null ? at.get(id) : undefined;
       if (from && target !== null && typeof target === 'object') {
@@ -290,13 +302,15 @@ export function describePlan(campaign: Campaign | null, turn: number, orders: Pl
       if (airSupport.length) line.text += `, with air support from ${airSupport.map(nameOf).join(' and ')}`;
     } else if (kind === 'airRecon') line.text = `Scout ${place(target)}`;
     else if (kind === 'bomb') line.text = `Bomb ${place(target)}`;
-    else line.text = kind === 'pass' ? 'Pass' : 'End the week';
+    else if (kind === 'pass') line.text = 'Pass';
+    else line.text = kind === 'endTurn' ? 'End the week' : 'Supply order';
 
-    const owner = kind === 'pass' || kind === 'endTurn' ? null : id;
+    const sideLevel = kind === 'supplyOrder' || kind === 'pass' || kind === 'endTurn';
+    const owner = sideLevel ? null : id;
     const last = groups[groups.length - 1];
     if (last && owner !== null && last.id === owner) last.lines.push(line);
     else {
-      const name = owner !== null ? nameOf(owner) : kind === 'pass' || kind === 'endTurn' ? '' : 'Unnamed unit';
+      const name = kind === 'supplyOrder' ? 'Supply order' : owner !== null ? nameOf(owner) : sideLevel ? '' : 'Unnamed unit';
       groups.push({ id: owner, name, unit: owner !== null ? units.get(owner) ?? null : null, lines: [line] });
     }
   }
