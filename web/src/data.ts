@@ -39,6 +39,14 @@ export const scenarioWeeks = (turns: number): string => `${turns} ${turns === 1 
 export const scenarioChoiceLabel = (scenario: ScenarioInfo): string =>
   `${scenario.name}, ${scenarioWeeks(scenario.turns)}`;
 
+/** Blank means unlimited. `undefined` means the text is not a whole number of seconds. */
+export function turnLimitSeconds(text: string): number | null | undefined {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const value = Number(trimmed);
+  return Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
 export const listScenarios = (): Promise<ScenarioInfo[]> =>
   getJson<{ scenarios: ScenarioInfo[] }>('/api/scenarios').then((body) => body.scenarios);
 
@@ -106,6 +114,7 @@ export interface TournamentInfo {
   scenario_id: string;
   scenario: string;
   horizon: number;
+  turn_time_limit_secs?: number | null;
   both_sides: boolean;
   keep_memory: boolean;
   players: { id: string; name: string; model: string | null; memory: string | null }[];
@@ -150,6 +159,7 @@ export function usePolled<T>(load: () => Promise<T>, everyMs = 0): { value: T | 
 interface Board {
   scenario: string;
   horizon: number;
+  turn_time_limit_secs?: number | null;
   map: GameMap;
   objectives: Hex[];
   depots: DepotView[];
@@ -199,6 +209,8 @@ export interface GameSource {
   /** The saved record, once there is one. */
   file: string | null;
   control: ControlInfo | null;
+  /** Thinking time per turn in seconds, or null when unlimited. */
+  timeLimitSecs: number | null;
   /** The side whose model is being asked for a plan, and since when. */
   planning: { side: Side; since: number } | null;
   /** What the models were asked and answered lately, oldest first. Live games only. */
@@ -216,7 +228,7 @@ const KEPT_CALLS = 8;
 const UNNAMED: Record<Side, string> = { Axis: 'Axis', Allied: 'Allied' };
 
 export function useReplay(file: string | null): GameSource {
-  const [loaded, setLoaded] = useState<{ file: string; campaign: Campaign; names: Record<Side, string>; cancelled: boolean } | null>(null);
+  const [loaded, setLoaded] = useState<{ file: string; campaign: Campaign; names: Record<Side, string>; cancelled: boolean; timeLimitSecs: number | null } | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     setError('');
@@ -231,6 +243,7 @@ export function useReplay(file: string | null): GameSource {
           campaign: buildCampaign(sceneOf(board), record),
           names: { Axis: board.axis, Allied: board.allied },
           cancelled: record.cancelled ?? false,
+          timeLimitSecs: board.turn_time_limit_secs ?? null,
         });
       },
       (reason) => alive && setError(messageOf(reason)),
@@ -249,6 +262,7 @@ export function useReplay(file: string | null): GameSource {
     cancelled: current?.cancelled ?? false,
     file,
     control: null,
+    timeLimitSecs: current?.timeLimitSecs ?? null,
     planning: null,
     calls: NO_CALLS,
     usage: null,
@@ -411,6 +425,7 @@ export function useLiveGame(id: number | null): GameSource {
     cancelled: Boolean(done?.cancelled || live?.control?.cancelled),
     file: finished && id != null ? `live_${id}.json` : null,
     control,
+    timeLimitSecs: board?.turn_time_limit_secs ?? null,
     planning: live?.active && control && !control.waiting && !finished ? { side: live.active, since: live.since } : null,
     calls: live?.calls ?? NO_CALLS,
     usage: live?.usage ?? null,

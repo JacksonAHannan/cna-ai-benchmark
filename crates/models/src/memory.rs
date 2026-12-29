@@ -7,6 +7,7 @@
 //! stopping it. Nothing in this module touches engine state — memory only changes
 //! what an agent is told before it decides.
 
+use crate::clock::TurnClock;
 use crate::{Agent, ModelError};
 use async_trait::async_trait;
 use cna_engine::{Action, ActionError, Event, GameState, Hex, Observation, Side, UnitId};
@@ -14,6 +15,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Retrieval arm recall serves. `Off` never calls the service, so an
 /// observation-only baseline is bit-identical to a run with no memory at all.
@@ -53,6 +55,9 @@ impl RecallMode {
 
 /// How many pointers a recall asks for (the service's own default).
 pub const RECALL_LIMIT: usize = 6;
+
+/// How long a recall may take before the turn continues without memory.
+const RECALL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// One line of the transcript: a turn, a refusal, an elimination, the outcome.
 /// `seq` is per session and monotonic; the server assigns one when it is absent.
@@ -1206,6 +1211,32 @@ impl MemoryAgent {
             session: session.into(),
         }
     }
+
+    async fn recall_for(&self, obs: &Observation) -> Option<String> {
+        let query = RecallQuery::from_observation(obs);
+        match self.client.recall(&query, RECALL_LIMIT, Some(&self.session)).await {
+            Ok(recall) if !recall.block.trim().is_empty() => Some(recall.block),
+            Ok(_) => None,
+            Err(e) => {
+                warn(self.client.player(), "recall", &e);
+                None
+            }
+        }
+    }
+
+    async fn recall_for_bounded(&self, obs: &Observation) -> Option<String> {
+        match tokio::time::timeout(RECALL_TIMEOUT, self.recall_for(obs)).await {
+            Ok(block) => block,
+            Err(_) => {
+                warn(
+                    self.client.player(),
+                    "recall",
+                    &ModelError::Timeout("memory recall timed out".to_string()),
+                );
+                None
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -1228,17 +1259,24 @@ impl Agent for MemoryAgent {
         feedback: Option<&ActionError>,
         _context: Option<&str>,
     ) -> Result<Vec<Action>, ModelError> {
-        let query = RecallQuery::from_observation(obs);
-        let block = match self.client.recall(&query, RECALL_LIMIT, Some(&self.session)).await {
-            Ok(recall) if !recall.block.trim().is_empty() => Some(recall.block),
-            Ok(_) => None,
-            Err(e) => {
-                warn(self.client.player(), "recall", &e);
-                None
-            }
-        };
+        let block = self.recall_for_bounded(obs).await;
         self.inner
             .act_with_context(obs, feedback, block.as_deref())
+            .await
+    }
+
+    async fn act_with_clock(
+        &self,
+        obs: &Observation,
+        feedback: Option<&ActionError>,
+        _context: Option<&str>,
+        clock: TurnClock,
+    ) -> Result<Vec<Action>, ModelError> {
+        clock.pause();
+        let block = self.recall_for_bounded(obs).await;
+        clock.resume();
+        self.inner
+            .act_with_clock(obs, feedback, block.as_deref(), clock)
             .await
     }
 

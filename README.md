@@ -41,6 +41,16 @@ The benchmark reports Elo and how often each player gave an illegal order. Recor
 111-week campaign) and `--scenario <id>` picks one. Most of them
 favour one side, so treat Elo with caution; `scripts/scenario-balance.sh` shows by how much.
 
+## Thinking time limit
+
+Games and tournaments accept an optional per-turn thinking time limit in seconds (`turn_time_limit_secs` on
+`POST /api/games` and `POST /api/tournaments`); it is unlimited unless set. The limit covers a side's
+whole turn, including plan retries. Retry backoff, failed connection attempts and memory recall are
+outside the clock, while a successful connection is charged. When the limit expires the active call is
+stopped and the agent gets one short forced follow-up to send its plan now, including any partial
+reasoning; if no usable plan arrives the turn is skipped. The live view shows the limit and forced
+decisions, and saved records store the limit and mark forced decisions.
+
 ## Memory
 
 The service in [`memory/`](memory/) lets a player recall its earlier games

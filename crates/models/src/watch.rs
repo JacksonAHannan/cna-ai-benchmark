@@ -17,6 +17,9 @@ pub enum Thought {
     Reply(String),
     /// The connection failed and the same request is being sent again.
     Retrying(String),
+    /// The turn's time limit was reached; the call was stopped and one forced
+    /// follow-up is asking for the plan now.
+    Forced(String),
     /// The call is over, whether it worked or not: what it used, if the provider
     /// said, and how long it took.
     Done { usage: Option<Usage>, ms: u64 },

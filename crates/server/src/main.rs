@@ -19,7 +19,7 @@ use cna_engine::{
 };
 use cna_models::{
     build_agent, build_watched_agent, fetch_model_listing, old_scenario_id, run_session_id,
-    run_streaming_with_control, Agent, AgentConfig, Decision, GameUsage, MemoryAgent, MemoryClient,
+    run_streaming_with_time_limit, Agent, AgentConfig, Decision, GameUsage, MemoryAgent, MemoryClient,
     MemorySession, Meter, Participant, Provider, RecallMode, Thought, TurnGate, Watcher,
 };
 use cna_models::memory::post_league;
@@ -49,6 +49,8 @@ enum WsMessage {
     Snapshot {
         scenario: String,
         horizon: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        turn_time_limit_secs: Option<u64>,
         map: Map,
         objectives: Vec<Hex>,
         depots: Vec<DepotView>,
@@ -933,6 +935,7 @@ enum ThoughtKind {
     Thinking,
     Reply,
     Retrying,
+    Forced,
     Failed,
 }
 
@@ -952,6 +955,7 @@ impl Transcript {
                 Thought::Thinking(text) => (0, ThoughtKind::Thinking, text),
                 Thought::Reply(text) => (0, ThoughtKind::Reply, text),
                 Thought::Retrying(text) => (0, ThoughtKind::Retrying, text),
+                Thought::Forced(text) => (0, ThoughtKind::Forced, text),
                 Thought::Failed(text) => (0, ThoughtKind::Failed, text),
                 Thought::Done { .. } => continue,
             };
@@ -1052,10 +1056,11 @@ fn depots_of_with(map: &Map, owner: impl Fn(Hex) -> Option<Side>) -> Vec<DepotVi
     out
 }
 
-fn snapshot(state: &GameState, allied: &str, axis: &str) -> WsMessage {
+fn snapshot(state: &GameState, allied: &str, axis: &str, turn_time_limit_secs: Option<u64>) -> WsMessage {
     WsMessage::Snapshot {
         scenario: state.scenario_name.clone(),
         horizon: state.turn_horizon,
+        turn_time_limit_secs,
         map: state.map.clone(),
         objectives: state.map.objectives.clone(),
         depots: depots_of_with(&state.map, |h| state.depot_owner(h)),
@@ -1227,6 +1232,7 @@ struct StartGameRequest {
     turns: Option<u32>,
     seed: Option<u64>,
     scenario: Option<String>,
+    turn_time_limit_secs: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1347,6 +1353,7 @@ async fn start_game(
         request.seed,
         request.turns,
         request.scenario.as_deref(),
+        request.turn_time_limit_secs,
     )
     .map_err(|error| game_error(StatusCode::BAD_REQUEST, error))?;
     Ok(Json(launched.body))
@@ -1368,7 +1375,10 @@ fn launch_game(
     seed: Option<u64>,
     turns: Option<u32>,
     scenario_id: Option<&str>,
+    turn_time_limit_secs: Option<u64>,
 ) -> Result<LaunchedGame, String> {
+    let turn_time_limit_secs = turn_time_limit_secs.filter(|&secs| secs > 0);
+    let turn_time_limit = turn_time_limit_secs.map(std::time::Duration::from_secs);
     let mut scenario = resolve_scenario(scenario_id)?;
     if let Some(turns) = turns {
         scenario.turn_horizon = turns;
@@ -1397,7 +1407,7 @@ fn launch_game(
     let allied_seat = Participant::from_config(&allied_cfg);
     let axis_seat = Participant::from_config(&axis_cfg);
 
-    let snap = snapshot(&state, &allied_name, &axis_name);
+    let snap = snapshot(&state, &allied_name, &axis_name, turn_time_limit_secs);
     let (tx, _rx) = broadcast::channel::<WsMessage>(512);
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<WsMessage>();
     let control = Arc::new(GameControl::new(ev_tx.clone()));
@@ -1451,12 +1461,13 @@ fn launch_game(
             meter.learn_price(Side::Axis, &axis_cfg),
         );
         let gate: Option<Arc<dyn TurnGate>> = Some(control.clone() as Arc<dyn TurnGate>);
-        let result = run_streaming_with_control(
+        let result = run_streaming_with_time_limit(
             state,
             allied,
             axis,
             &recorders,
             gate,
+            turn_time_limit,
             |events, st| {
                 let start = {
                     let mut history = entry_for_task.history.lock();
@@ -1486,6 +1497,7 @@ fn launch_game(
         // Persist the finished game, so a live game is watchable again later.
         let mut record = result.into_record(allied_seat, axis_seat);
         record.session = Some(session_id);
+        record.turn_time_limit_secs = turn_time_limit_secs;
         if meter.counted() {
             record.usage = Some(meter.usage());
         }
@@ -1546,6 +1558,7 @@ struct CreateTournamentRequest {
     both_sides: bool,
     keep_memory: bool,
     scenario: Option<String>,
+    turn_time_limit_secs: Option<u64>,
 }
 
 /// One tournament for the UI: its games, plus the week each live one has reached.
@@ -1629,6 +1642,7 @@ async fn create_tournament(
             scenario_id,
             both_sides: request.both_sides,
             keep_memory: request.keep_memory,
+            turn_time_limit_secs: request.turn_time_limit_secs.filter(|&secs| secs > 0),
             games: tournament::schedule(players.len(), request.both_sides),
             players,
         };
@@ -1832,6 +1846,7 @@ fn launch_pairing(
         None,
         None,
         Some(&tournament.scenario_id),
+        tournament.turn_time_limit_secs,
     )
 }
 
@@ -2517,6 +2532,7 @@ fn replay_snapshot(record: &Value) -> WsMessage {
     let scenario = Scenario::by_id(&record_scenario_id(record)).unwrap_or_else(default_scenario);
     WsMessage::Snapshot {
         scenario: scenario.name.clone(),
+        turn_time_limit_secs: record["turn_time_limit_secs"].as_u64(),
         // The record's own horizon, when it has one: a scenario's default can be
         // overridden at play time (`--turns 111`), and the replay's week counter
         // is about the game that was played, not the scenario's average.
@@ -2549,7 +2565,7 @@ async fn board(Query(query): Query<BoardQuery>) -> Response {
     let Some(file) = query.file else {
         let scenario = campaign_scenario();
         let state = GameState::new(scenario, 0);
-        return Json(json!(snapshot(&state, "", ""))).into_response();
+        return Json(json!(snapshot(&state, "", "", None))).into_response();
     };
     let record = replay_path(&file)
         .and_then(|path| std::fs::read_to_string(path).ok())

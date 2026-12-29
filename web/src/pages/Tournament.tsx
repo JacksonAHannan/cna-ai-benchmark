@@ -225,7 +225,10 @@ export default function Tournament({ id }: { id: string | null }) {
       <section className="cup-head">
         <div>
           <h1>{t.name}</h1>
-          <p>{t.scenario ?? t.scenario_id} · {progress(t)}</p>
+          <p>
+            {t.scenario ?? t.scenario_id} · {progress(t)}
+            {t.turn_time_limit_secs ? ` · time limit ${t.turn_time_limit_secs}s per turn` : ''}
+          </p>
         </div>
         <div className="actions">
           {t.running && !t.stopping && (
