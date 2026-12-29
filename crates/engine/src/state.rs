@@ -85,8 +85,11 @@ pub struct GameState {
     /// never changes during a game, so the costly per-phase Dijkstra is shared
     /// by supply, attrition, observations and forecasts.
     #[serde(skip)]
-    pub(crate) reach_cache: Arc<Mutex<HashMap<(Hex, u32), Arc<HashMap<Hex, u32>>>>>,
+    pub(crate) reach_cache: ReachCache,
 }
+
+type ReachMap = HashMap<Hex, u32>;
+type ReachCache = Arc<Mutex<HashMap<(Hex, u32), Arc<ReachMap>>>>;
 
 /// One unit that went short in a supply phase, why, and what the week cost it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,7 +269,9 @@ impl GameState {
 
     /// Start a new Game-Turn (week): initiative, weekly supply and attrition
     /// for both sides, reinforcements, then the first Operations Stage. New
-    /// arrivals land with their own stocks and join the order list next week.
+    /// arrivals land after supply with their own stocks; they are not added to
+    /// the supply order, so the side must list them before their first weekly
+    /// supply phase.
     pub(crate) fn begin_week(&mut self) {
         self.withdraw_formations();
         self.stage = 1;
@@ -559,7 +564,7 @@ impl GameState {
     }
 
     /// Cached truck reach for a depot; the terrain part of reach never changes.
-    fn cached_truck_reach(&self, depot: Hex, budget: u32) -> Arc<HashMap<Hex, u32>> {
+    fn cached_truck_reach(&self, depot: Hex, budget: u32) -> Arc<ReachMap> {
         let key = (depot, budget);
         if let Ok(cache) = self.reach_cache.lock() {
             if let Some(found) = cache.get(&key) {
@@ -630,6 +635,7 @@ impl GameState {
         side: Side,
         mut stocks: HashMap<Hex, u32>,
         mut trucks: u32,
+        skip: &HashSet<UnitId>,
     ) -> (Vec<SupplyDecision>, HashMap<Hex, u32>, u32) {
         let depots = self.depots_of(side);
         let budget = SUPPLY_ROUTE_CP
@@ -668,6 +674,9 @@ impl GameState {
 
         let mut decisions = Vec::with_capacity(ids.len());
         for id in ids {
+            if skip.contains(&id) {
+                continue;
+            }
             let Some(hex) = self.units.get(&id).and_then(|u| u.hex) else {
                 continue;
             };
@@ -737,7 +746,9 @@ impl GameState {
         let side = self.active;
         let stocks = self.depot_stock.clone();
         let trucks = self.trucks.get(&side).copied().unwrap_or(0);
-        let (decisions, new_stocks, new_trucks) = self.allocate_supply(side, stocks, trucks);
+        let skipped = HashSet::new();
+        let (decisions, new_stocks, new_trucks) =
+            self.allocate_supply(side, stocks, trucks, &skipped);
         self.depot_stock = new_stocks;
         self.trucks.insert(side, new_trucks);
 
@@ -785,9 +796,25 @@ impl GameState {
     /// Units that will go short in the next supply phase under the current
     /// standing orders, using next week's replenished depots and truck pool.
     pub(crate) fn supply_forecast(&self, side: Side) -> Vec<SupplyShortage> {
+        if self.turn >= self.turn_horizon {
+            return Vec::new();
+        }
+        let withdrawn: HashSet<UnitId> = self
+            .rules
+            .withdrawals
+            .iter()
+            .filter(|w| w.turn == self.turn + 1 && w.side == side)
+            .filter_map(|w| {
+                self.units
+                    .values()
+                    .filter(|u| u.side == w.side && !u.eliminated() && u.name == w.name)
+                    .map(|u| u.id)
+                    .min()
+            })
+            .collect();
         let stocks = self.stocked_depots(self.forecast_axis_convoy());
         let trucks = self.truck_pool_for(side);
-        let (decisions, _, _) = self.allocate_supply(side, stocks, trucks);
+        let (decisions, _, _) = self.allocate_supply(side, stocks, trucks, &withdrawn);
         let mut shortages: Vec<SupplyShortage> = decisions
             .into_iter()
             .filter_map(|decision| {
@@ -1601,5 +1628,77 @@ mod tests {
         assert_eq!(shortage.demand, 2);
         assert_eq!(shortage.water_lost, 1);
         assert_eq!(shortage.strength_lost, 1);
+    }
+
+    #[test]
+    fn forecast_skips_units_that_withdraw_before_next_weeks_supply() {
+        let (mut state, _depot, first, second) = allied_infantry_state(2);
+        state.supply_orders.insert(Side::Allied, vec![second, first]);
+        state.rules.withdrawals.push(crate::campaign::Withdrawal {
+            turn: state.turn + 1,
+            side: Side::Allied,
+            name: "Second".to_string(),
+        });
+        let forecast = state.supply_forecast(Side::Allied);
+        assert!(
+            forecast.is_empty(),
+            "Second is gone before next week's supply, so First gets the stock: {forecast:?}"
+        );
+    }
+
+    #[test]
+    fn forecast_is_empty_on_the_last_week() {
+        let (mut state, _depot, _first, _second) = allied_infantry_state(100);
+        state.turn_horizon = state.turn;
+        assert!(state.supply_forecast(Side::Allied).is_empty());
+    }
+
+    #[test]
+    fn forecast_convoy_uses_the_median_die_across_a_month_roll() {
+        let mut state = GameState::new(compass_scenario(), 3);
+        state.turn = 4;
+        let (year, month) = state.current_month();
+        let (next_year, next_month) = if month == 12 {
+            (year + 1, 1)
+        } else {
+            (year, month + 1)
+        };
+        let expected = crate::charts::monthly_tonnage(next_year, next_month, 3).unwrap_or(0) / 4;
+        assert_eq!(state.forecast_axis_convoy(), expected);
+    }
+
+    #[test]
+    fn reinforcements_land_after_supply_and_must_then_be_ordered() {
+        let mut state = GameState::new(crate::scenario::default_scenario(), 7);
+        state.turn = 3;
+        for side in [Side::Allied, Side::Axis] {
+            let mut ids: Vec<UnitId> = state
+                .units
+                .values()
+                .filter(|u| u.side == side && !u.eliminated())
+                .map(|u| u.id)
+                .collect();
+            ids.sort_unstable();
+            state.supply_orders.insert(side, ids);
+        }
+        state.begin_week();
+        let arrived = state
+            .units
+            .values()
+            .find(|u| u.name == "5th Light Division")
+            .expect("turn-3 reinforcement arrived");
+        let id = arrived.id;
+        assert_eq!(arrived.supply, SupplyStatus::InSupply, "lands after supply");
+        assert!(
+            !state.supply_orders[&Side::Axis].contains(&id),
+            "arrival is not added to the standing order"
+        );
+
+        state.turn = 4;
+        state.begin_week();
+        assert_eq!(state.units[&id].supply, SupplyStatus::OutOfSupply);
+        assert!(state.supply_shortages[&Side::Axis]
+            .iter()
+            .any(|s| s.unit == id && s.reason == SupplyShortageReason::NoOrder));
     }
 }

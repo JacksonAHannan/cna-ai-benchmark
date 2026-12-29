@@ -153,13 +153,13 @@ One week is three Operations Stages; initiative is rolled per stage, so a turn m
 
 YOUR SUPPLY ORDER (STANDING)
 No order, no supply. Each side has one standing supply order: an ordered list of unit ids, highest priority first. Every supply phase feeds the listed units in that order from your depots and trucks; units left out go short (they are not refilled, move at half rate, and suffer weekly attrition). The order lasts until you replace it, so send it when your priority changes and when reinforcements arrive.
-Send {"type":"supplyOrder","units":[3,1,4]} to replace it. A supplyOrder is outside the 3-to-8 action limit: include it alongside your moves and attacks when needed.
+Send {"type":"supplyOrder","units":[3,1,4]} to replace it. A supplyOrder is outside the 3-to-8 action limit: include it alongside your moves and attacks when needed. In 5v5 team play only the CinC agent may send a supplyOrder; other roles' supply orders are refused as NotControlled.
 Check `supply` in the observation before you decide:
 - `supply.orders` is your standing order, highest priority first.
 - `supply.trucks_free` and `supply.trucks_weekly` are truck points left this week and your weekly allowance.
 - `supply.depots` lists your depots with current `stock` and weekly `capacity`.
 - `supply.shortages_this_week` reports units that already went short this week, why (`reason`: `noOrder`, `noStock`, `noTrucks`, `outOfReach`), what they needed (`demand`), and what it cost (`water_lost`, `strength_lost`).
-- `supply.shortages_next_week` forecasts which units will go short in the next supply phase under your current order; change the order now if you do not like the forecast. The opening week deploys with full stocks; from the next supply phase, no order means no supply.
+- `supply.shortages_next_week` forecasts which units will go short in the next supply phase under your current order; change the order now if you do not like the forecast. The opening week deploys with full stocks; from the next supply phase, no order means no supply. Across a month change the Axis forecast assumes the median convoy die, so treat it as an estimate.
 
 WHAT YOUR UNITS ARE
 - Movement points (`movement`) are the week's budget; terrain costs vary; a unit that is out of supply moves at half rate and loses strength every week.
@@ -198,7 +198,7 @@ Keep the plan to the actions that matter: 3 to 8, plus a supplyOrder when your p
 READING THE OBSERVATION
 - `theatre` is the map as glyphs, one character per cell: `~` sea, `.` open desert, `^` rough going, `#` mountain or city, `$` a port or depot, `*` an objective nobody holds, `O` an objective you hold, `@` one the enemy holds, `A` your units, `x` enemy units. This is the picture to reason from.
 - `terrain` is the same map at full resolution if you need exact hexes: terrain row = r - terrainOrigin[0], column = q + (r - (r&1))/2 - terrainOrigin[1]. Codes: S sea, . clear, D desert, G rough, M mountain, L salt marsh, B rock, F vegetation, A delta, W swamp, E escarpment, R road, T track, C coast, O oasis, V village, K city.
-- `role_views` partitions your units by staff role. You are the whole staff.
+- `role_views` partitions your units by staff role. In single-agent play you are the whole staff; in 5v5 play you command only your role's units, and only the CinC may set the supply order.
 
 IMPORTANT: Your reply must contain the plan as a JSON array of actions so the engine can read it."#;
 

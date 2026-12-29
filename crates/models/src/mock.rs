@@ -85,11 +85,14 @@ fn decide(obs: &Observation, failed: &HashSet<(UnitId, Hex)>) -> Action {
 
     // 0. The mock is a competent player: it orders supply for every live unit
     // (in id order) whenever the standing order is missing one, then goes back
-    // to moving and attacking.
-    let mut own_ids: Vec<UnitId> = own.iter().map(|u| u.id).collect();
-    own_ids.sort_unstable();
-    if obs.supply.orders != own_ids {
-        return Action::SupplyOrder { units: own_ids };
+    // to moving and attacking. In 5v5 play only the CinC owns that order.
+    let may_order_supply = obs.supply.role.map_or(true, |role| role.sets_supply_order());
+    if may_order_supply {
+        let mut own_ids: Vec<UnitId> = own.iter().map(|u| u.id).collect();
+        own_ids.sort_unstable();
+        if obs.supply.orders != own_ids {
+            return Action::SupplyOrder { units: own_ids };
+        }
     }
 
     // 1. Attack any adjacent (or artillery-range) visible enemy.

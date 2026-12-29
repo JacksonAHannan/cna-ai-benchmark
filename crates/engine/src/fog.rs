@@ -34,6 +34,11 @@ impl Role {
             Role::RearArea => false,
         }
     }
+
+    /// In 5v5 play only the CinC sets the side's standing supply order.
+    pub fn sets_supply_order(self) -> bool {
+        matches!(self, Role::CinC)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -65,6 +70,9 @@ pub struct SupplyView {
     pub shortages_next_week: Vec<SupplyShortageView>,
     /// Units that went short in this week's supply phase, and what it cost.
     pub shortages_this_week: Vec<SupplyShortageView>,
+    /// Staff role receiving this observation in 5v5 play; None for a side-level agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -436,6 +444,7 @@ impl GameState {
                 .into_iter()
                 .map(SupplyShortageView::from)
                 .collect(),
+            role: None,
         }
     }
 
@@ -816,6 +825,7 @@ impl GameState {
     pub fn role_observation(&self, role: Role, side: Side) -> Observation {
         let mut obs = self.observation(side);
         obs.units.retain(|u| u.side != side || role.controls(u));
+        obs.supply.role = Some(role);
         obs
     }
 }

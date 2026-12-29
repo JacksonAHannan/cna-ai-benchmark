@@ -1240,6 +1240,14 @@ pub fn outcome_text(winner: Option<Side>) -> String {
 /// nothing to explain, and it answers "nothing reusable happened" - so the
 /// refusal histogram travels with the outcome. The service still decides what,
 /// if anything, is worth keeping.
+/// Supply shortages and their cost, for the post-game outcome line.
+#[derive(Default)]
+pub struct SupplySummary {
+    pub shortages: Vec<(String, u32)>,
+    pub water_lost: u32,
+    pub strength_lost: u32,
+}
+
 pub fn outcome_summary(
     winner: Option<Side>,
     turns: u32,
@@ -1247,8 +1255,7 @@ pub fn outcome_summary(
     accepted: usize,
     refused: &[(String, u32)],
     by_type: &[(String, u32)],
-    shortages: &[(String, u32)],
-    supply_cost: (u32, u32),
+    supply: &SupplySummary,
 ) -> String {
     let mut line = format!(
         "{} after {turns} turns. {submissions} submissions, {accepted} orders accepted, {} refused.",
@@ -1269,17 +1276,18 @@ pub fn outcome_summary(
             .collect();
         line.push_str(&format!(" Orders submitted: {}.", kinds.join(", ")));
     }
-    if !shortages.is_empty() {
-        let reasons: Vec<String> = shortages
+    if !supply.shortages.is_empty() {
+        let reasons: Vec<String> = supply
+            .shortages
             .iter()
             .map(|(reason, n)| format!("{reason} {n}"))
             .collect();
         line.push_str(&format!(" Supply shortages: {}.", reasons.join(", ")));
     }
-    if supply_cost.0 > 0 || supply_cost.1 > 0 {
+    if supply.water_lost > 0 || supply.strength_lost > 0 {
         line.push_str(&format!(
             " Supply cost: {} water, {} strength.",
-            supply_cost.0, supply_cost.1
+            supply.water_lost, supply.strength_lost
         ));
     }
     line
@@ -1528,8 +1536,11 @@ mod tests {
             8,
             &[("OutOfFuel".to_string(), 1)],
             &[("move".to_string(), 4)],
-            &[("noOrder".to_string(), 2), ("noStock".to_string(), 1)],
-            (3, 2),
+            &SupplySummary {
+                shortages: vec![("noOrder".to_string(), 2), ("noStock".to_string(), 1)],
+                water_lost: 3,
+                strength_lost: 2,
+            },
         );
         assert!(
             line.contains("Supply shortages: noOrder 2, noStock 1."),

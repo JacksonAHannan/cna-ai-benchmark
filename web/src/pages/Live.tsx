@@ -592,6 +592,10 @@ function UnitPanel({ campaign, unit, detail, onClose }: { campaign: Campaign; un
       : unit.side === 'Allied' && vehicles
         ? 'Loses 9% of its fuel to evaporation each week through August 1941, then 6%.'
         : '';
+  const supplyNote =
+    unit.cutSince !== null
+      ? 'Out of supply: from week 2, only units listed in the side\'s supply order and reached from a stocked depot are fed.'
+      : '';
   return (
     <aside className="panel unit-panel" aria-label="Unit">
       <div className="unit-title">
@@ -614,6 +618,7 @@ function UnitPanel({ campaign, unit, detail, onClose }: { campaign: Campaign; un
         ))}
       </dl>
       {note && <p className="muted">{note}</p>}
+      {supplyNote && <p className="muted">{supplyNote}</p>}
     </aside>
   );
 }
@@ -818,8 +823,8 @@ function LogPanel({ campaign, week, onPick, onClose }: { campaign: Campaign; wee
           <div key={i} className="log-row">{body}</div>
         );
       })}
-      <div className="log-row muted">Axis supply order: {supplyOrder('Axis')}</div>
-      <div className="log-row muted">Allied supply order: {supplyOrder('Allied')}</div>
+      <div className="log-row muted">Next week's Axis supply order: {supplyOrder('Axis')}</div>
+      <div className="log-row muted">Next week's Allied supply order: {supplyOrder('Allied')}</div>
       {upkeep.map(([title, text]) => (
         <details key={title} className="log-row muted">
           <summary>{title}</summary>

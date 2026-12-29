@@ -4,7 +4,7 @@
 //! live-spectate server so the rules-of-play stay in one place.
 
 use crate::clock::TurnClock;
-use crate::memory::{outcome_summary, MemorySession};
+use crate::memory::{outcome_summary, MemorySession, SupplySummary};
 use crate::record::{obs_hash, stable_hash, Decision, GameRecord, Participant, RejectedAction};
 use crate::record::RECORD_VERSION;
 use crate::{Agent, ModelError};
@@ -682,7 +682,11 @@ fn summarise(
     }
     let refused: Vec<(String, u32)> = refusals.into_iter().collect();
     let by_type: Vec<(String, u32)> = kinds.into_iter().collect();
-    let shortages: Vec<(String, u32)> = shortages.into_iter().collect();
+    let supply = SupplySummary {
+        shortages: shortages.into_iter().collect(),
+        water_lost: supply_cost.0,
+        strength_lost: supply_cost.1,
+    };
     outcome_summary(
         winner,
         turns,
@@ -690,8 +694,7 @@ fn summarise(
         accepted,
         &refused,
         &by_type,
-        &shortages,
-        supply_cost,
+        &supply,
     )
 }
 
@@ -770,7 +773,8 @@ fn controlled_units(action: &Action) -> Vec<UnitId> {
         }
         Action::AirRecon { squadron, .. } | Action::Bomb { squadron, .. } => vec![*squadron],
         Action::SetPlan { unit, .. } => vec![*unit],
-        // A supply order is a side-level standing order, not a role's unit command.
+        // A supply order is a side-level standing order, checked by role in the
+        // team loop (only the CinC may send it).
         Action::SupplyOrder { .. } => vec![],
         Action::Pass | Action::EndTurn => vec![],
     }
@@ -839,23 +843,33 @@ pub async fn run_streaming_team(
                     if state.is_over() {
                         break;
                     }
-                    // Role-control check: a role may only command its own units.
-                    let controls = controlled_units(action).iter().all(|&u| {
-                        state
-                            .units
-                            .get(&u)
-                            .map(|unit| role.controls(unit))
-                            .unwrap_or(false)
-                    });
+                    // Role-control check: a role may only command its own units;
+                    // the side's standing supply order belongs to the CinC alone.
+                    let controls = if matches!(action, Action::SupplyOrder { .. }) {
+                        role.sets_supply_order()
+                    } else {
+                        controlled_units(action).iter().all(|&u| {
+                            state
+                                .units
+                                .get(&u)
+                                .map(|unit| role.controls(unit))
+                                .unwrap_or(false)
+                        })
+                    };
                     if !controls {
                         if side == Side::Allied {
                             illegal_allied += 1;
                         } else {
                             illegal_axis += 1;
                         }
+                        let error = if matches!(action, Action::SupplyOrder { .. }) {
+                            "only the CinC may set the supply order".to_string()
+                        } else {
+                            format!("not {role:?}'s to command")
+                        };
                         let refusal = RejectedAction {
                             action: action.clone(),
-                            error: format!("not {role:?}'s to command"),
+                            error: error.clone(),
                             code: Some("NotControlled".to_string()),
                         };
                         sink.events(
@@ -863,7 +877,7 @@ pub async fn run_streaming_team(
                                 turn: state.turn,
                                 side,
                                 action: action.clone(),
-                                error: refusal.error.clone(),
+                                error,
                             }],
                             &state,
                         );

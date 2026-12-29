@@ -8,7 +8,7 @@ use cna_engine::unit::SupplyStatus;
 use cna_engine::scenario::compass_scenario;
 use cna_engine::side::Side;
 use cna_engine::state::GameState;
-use cna_engine::SupplyShortageReason;
+use cna_engine::{ActionErrorKind, SupplyShortageReason};
 
 fn supply_counts(obs: &Observation) -> (usize, usize) {
     let mut fed = 0;
@@ -154,4 +154,64 @@ fn a_supply_order_lasts_across_weeks_without_being_resent() {
             .all(|s| s.reason != SupplyShortageReason::NoOrder),
         "ordered units are not reported as having no order"
     );
+}
+
+#[test]
+fn supply_order_errors_name_the_offending_unit() {
+    let mut state = GameState::new(compass_scenario(), 3);
+    state.active = Side::Allied;
+    let enemy = state
+        .units
+        .values()
+        .find(|u| u.side == Side::Axis)
+        .unwrap()
+        .id;
+    let error = state
+        .apply(
+            Side::Allied,
+            &Action::SupplyOrder {
+                units: vec![enemy],
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ActionErrorKind::NotYourUnit);
+    assert!(
+        error.message.contains(&enemy.to_string()),
+        "enemy error should name unit {enemy}: {}",
+        error.message
+    );
+    let error = state
+        .apply(Side::Allied, &Action::SupplyOrder { units: vec![9999] })
+        .unwrap_err();
+    assert_eq!(error.code, ActionErrorKind::UnknownUnit);
+    assert!(
+        error.message.contains("9999"),
+        "unknown-unit error should name the id: {}",
+        error.message
+    );
+}
+
+#[test]
+fn a_supply_order_drops_eliminated_own_units() {
+    let mut state = GameState::new(compass_scenario(), 3);
+    state.active = Side::Allied;
+    let mut own: Vec<u16> = state
+        .units
+        .values()
+        .filter(|u| u.side == Side::Allied && !u.eliminated())
+        .map(|u| u.id)
+        .collect();
+    own.sort_unstable();
+    let dead = own[0];
+    let live = own[1];
+    state.units.get_mut(&dead).unwrap().hex = None;
+    state
+        .apply(
+            Side::Allied,
+            &Action::SupplyOrder {
+                units: vec![dead, live],
+            },
+        )
+        .expect("a dead own unit is dropped, not a refusal");
+    assert_eq!(state.observation(Side::Allied).supply.orders, vec![live]);
 }
