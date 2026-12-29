@@ -207,8 +207,8 @@ impl GameState {
                 spec.organization,
                 spec.morale,
                 spec.aa,
-                spec.assault_off,
-                spec.assault_def,
+                spec.raw_off,
+                spec.raw_def,
                 hex,
             );
             units.insert(next_id, unit);
@@ -407,8 +407,8 @@ impl GameState {
                 spec.organization,
                 spec.morale,
                 spec.aa,
-                spec.assault_off,
-                spec.assault_def,
+                spec.raw_off,
+                spec.raw_def,
                 hex,
             );
             self.log.push(Event::Reinforcement {
@@ -1016,10 +1016,12 @@ impl GameState {
                 });
             }
 
-            // Out-of-supply attrition.
+            // Out-of-supply attrition: roughly one TOE per ten points of
+            // current strength (one per battalion-equivalent), rounded up.
             if was_out {
                 let before = unit.strength;
-                unit.strength = unit.strength.saturating_sub(1);
+                let loss = attrition_loss(unit.strength);
+                unit.strength = unit.strength.saturating_sub(loss);
                 strength_lost = before.saturating_sub(unit.strength) as u32;
                 if unit.strength == 0 {
                     self.eliminate_unit(id, "attrition (out of supply)");
@@ -1275,8 +1277,8 @@ impl GameState {
                 u.morale,
                 u.contact,
                 u.aa,
-                u.assault_off,
-                u.assault_def,
+                u.raw_off,
+                u.raw_def,
                 u.hex,
                 u.has_attacked,
             ));
@@ -1382,6 +1384,11 @@ impl GameState {
         }
         out
     }
+}
+
+/// Weekly out-of-supply loss: about one TOE per ten current strength points.
+fn attrition_loss(strength: u8) -> u8 {
+    ((u32::from(strength) + 9) / 10).max(1) as u8
 }
 
 #[cfg(test)]
@@ -2232,6 +2239,14 @@ mod tests {
         };
         let expected = crate::charts::monthly_tonnage(next_year, next_month, 3).unwrap_or(0) / 4;
         assert_eq!(state.forecast_axis_convoy(), expected);
+    }
+
+    #[test]
+    fn out_of_supply_attrition_scales_with_toe_strength() {
+        assert_eq!(attrition_loss(60), 6);
+        assert_eq!(attrition_loss(96), 10);
+        assert_eq!(attrition_loss(4), 1);
+        assert_eq!(attrition_loss(1), 1);
     }
 
     #[test]

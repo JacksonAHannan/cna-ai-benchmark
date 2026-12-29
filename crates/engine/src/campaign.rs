@@ -805,8 +805,8 @@ mod tests {
             organization: Organization::Division,
             morale: 0,
             aa: 0,
-            assault_off: 1,
-            assault_def: 2,
+            raw_off: 4,
+            raw_def: 8,
             row,
             col,
         };

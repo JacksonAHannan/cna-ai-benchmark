@@ -26,12 +26,12 @@ pub struct UnitSpec {
     /// Flak points from the order of battle (0 for unresolved/air placeholders).
     #[serde(default)]
     pub aa: u8,
-    /// Close-assault rating per TOE point, attacking.
+    /// Raw close-assault points at full strength, attacking.
     #[serde(default)]
-    pub assault_off: u8,
-    /// Close-assault rating per TOE point, defending.
+    pub raw_off: u16,
+    /// Raw close-assault points at full strength, defending.
     #[serde(default)]
-    pub assault_def: u8,
+    pub raw_def: u16,
     pub row: i16,
     pub col: i16,
 }
@@ -50,20 +50,20 @@ impl UnitSpec {
     ) -> Self {
         // Published order-of-battle ratings replace the hand-entered strength,
         // morale and type placeholders whenever the roster resolves the name.
-        let (strength, morale, aa, assault_off, assault_def) =
-            match crate::ob::formation(name) {
-                Some(r) => (r.strength, r.morale, r.aa, r.assault_off, r.assault_def),
-                None => {
-                    let (off, def) = crate::unit::placeholder_assault(kind);
-                    (
-                        strength,
-                        morale,
-                        crate::unit::placeholder_aa(kind),
-                        off,
-                        def,
-                    )
-                }
-            };
+        let (strength, morale, aa, raw_off, raw_def) = match crate::ob::formation(name)
+        {
+            Some(r) => (r.strength, r.morale, r.aa, r.raw_off, r.raw_def),
+            None => {
+                let (off, def) = crate::unit::placeholder_assault(kind);
+                (
+                    strength,
+                    morale,
+                    crate::unit::placeholder_aa(kind),
+                    u16::from(strength) * u16::from(off),
+                    u16::from(strength) * u16::from(def),
+                )
+            }
+        };
         UnitSpec {
             name: name.to_string(),
             side,
@@ -73,8 +73,8 @@ impl UnitSpec {
             organization,
             morale,
             aa,
-            assault_off,
-            assault_def,
+            raw_off,
+            raw_def,
             row,
             col,
         }
@@ -487,8 +487,8 @@ impl Scenario {
                     spec.organization,
                     spec.morale,
                     spec.aa,
-                    spec.assault_off,
-                    spec.assault_def,
+                    spec.raw_off,
+                    spec.raw_def,
                     hex,
                 )
             })

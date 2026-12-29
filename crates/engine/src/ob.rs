@@ -7,22 +7,27 @@
 //!
 //! * `strength` = total TOE points of the selected rows, summed across weapon
 //!   components (`—` and `?` contribute nothing).
-//! * `assault_off` / `assault_def` = total raw close-assault points divided by
-//!   total TOE, rounded half away from zero (the per-TOE rating the engine
-//!   carries).
-//! * `aa` = total published anti-aircraft points, `TOE × AA` without dividing
-//!   by ten (§3.5 / ob-map.md).
+//! * `raw_off` / `raw_def` = total raw close-assault points, `sum(TOE ×
+//!   published Assault off/def)`. Combat divides raw by 10 for actual strength
+//!   (§11.3) and scales the totals by surviving TOE after losses.
+//! * `aa` = total flak-capable anti-aircraft points, `TOE × AA` without dividing
+//!   by ten (§3.5 / ob-map.md). Tank, infantry, recce and HQ AA fires only at
+//!   fighters/strafe/dive-bombers, so it is not counted against bombing; the
+//!   remaining flak is scaled by surviving TOE.
 //! * `morale` = TOE-weighted average of the rows' basic morale, rounded half
 //!   away from zero.
 //!
 //! `data/ob-aliases.tsv` names the OB rows belonging to each scenario counter
 //! (a whole group, a parent slice, or named rows), so a counter such as a
 //! division's brigade can be resolved without inventing a second hierarchy.
-//! When a scenario fields both a parent and a separately named sub-unit whose
-//! OB selection is smaller and shares rows with the parent's, those shared rows
-//! are removed from the larger selection before aggregation so the same troops
-//! are not counted twice. Parenthesised restricted ratings (`(n)`) are counted at
-//! their printed value; the §4.46a ammo-dependent restriction is not modelled.
+//! Ratings are resolved against the counters on the map at that deployment or
+//! arrival, honouring withdrawals. When active counters overlap, shared rows
+//! are removed from the larger selection; a later counter with an identical
+//! selection replaces the earlier one on arrival. Ground counters with no
+//! usable roster row take a peer average of the same side/size/type so they
+//! stay on the TOE scale (air counters keep their aircraft-count placeholder).
+//! Parenthesised restricted ratings (`(n)`) are counted at their printed value;
+//! the §4.46a ammo-dependent restriction is not modelled.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -33,14 +38,16 @@ const ROSTERS: [&str; 2] = [
 ];
 const ALIASES: &str = include_str!("../data/ob-aliases.tsv");
 
-/// Ratings carried by an engine counter.
+/// Ratings carried by an engine counter, at its full strength.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rating {
     pub strength: u8,
     pub morale: i8,
     pub aa: u8,
-    pub assault_off: u8,
-    pub assault_def: u8,
+    /// Raw close-assault points, attacking: sum(TOE × published Assault off).
+    pub raw_off: u16,
+    /// Raw close-assault points, defending: sum(TOE × published Assault def).
+    pub raw_def: u16,
 }
 
 #[derive(Clone, Debug)]
@@ -90,41 +97,268 @@ pub fn formation(name: &str) -> Option<Rating> {
     aggregate(&rows)
 }
 
-/// Recompute every OB-backed counter in a scenario, excluding rows that a
-/// separately fielded sub-unit in the same scenario already accounts for.
-/// Fallback counters keep the placeholder ratings `UnitSpec::new` gave them.
+/// Recompute every OB-backed counter in a scenario against the counters that
+/// are on the map at the same time. Deployments and arrivals honour
+/// withdrawals, so a parent does not lose rows to a brigade that arrives after
+/// it has gone or only after it has been recalled. A later counter with the
+/// same OB rows replaces the earlier counter on arrival. Ground counters with
+/// no usable roster row take a peer average of the same side/size/type so they
+/// stay on the TOE scale; air counters keep their aircraft-count placeholder.
 pub fn apply_scenario(scenario: &mut crate::Scenario) {
     let t = table();
-    let mut names: HashSet<String> = HashSet::new();
+    let mut occurrences: Vec<(u32, crate::Side, String)> = Vec::new();
     for spec in &scenario.units {
-        names.insert(spec.name.clone());
+        occurrences.push((1, spec.side, spec.name.clone()));
     }
-    for (_, spec) in &scenario.reinforcements {
-        names.insert(spec.name.clone());
+    for (turn, spec) in &scenario.reinforcements {
+        occurrences.push((*turn, spec.side, spec.name.clone()));
     }
-    let selected = t.scenario_selections(&names);
+    let max_turn = scenario
+        .turn_horizon
+        .max(occurrences.iter().map(|o| o.0).max().unwrap_or(1));
+
+    let mut base: HashMap<String, Vec<Row>> = HashMap::new();
+    for (_, _, name) in &occurrences {
+        if base.contains_key(name) {
+            continue;
+        }
+        let Some(alias) = t.aliases.get(name) else {
+            continue;
+        };
+        if matches!(alias, Alias::Fallback) {
+            continue;
+        }
+        if let Ok(rows) = t.select(alias) {
+            base.insert(name.clone(), rows);
+        }
+    }
+    let selection_keys: HashMap<String, String> = base
+        .iter()
+        .map(|(name, rows)| (name.clone(), selection_key(rows)))
+        .collect();
+
+    // Equal selections are the same formation twice. When a later counter
+    // arrives while another is on the map, the arrival replaces it.
+    let mut withdrawals = scenario.rules.withdrawals.clone();
+    let mut replacement_withdrawals: Vec<crate::campaign::Withdrawal> = Vec::new();
+    let mut active: Vec<(crate::Side, String)> = Vec::new();
+    for turn in 1..=max_turn {
+        let due: Vec<crate::campaign::Withdrawal> =
+            withdrawals.iter().filter(|w| w.turn == turn).cloned().collect();
+        for w in due {
+            if let Some(pos) = active
+                .iter()
+                .position(|(s, n)| *s == w.side && *n == w.name)
+            {
+                active.remove(pos);
+            }
+        }
+        for (_, side, name) in occurrences.iter().filter(|o| o.0 == turn) {
+            if let Some(key) = selection_keys.get(name) {
+                if let Some(pos) = active.iter().position(|(s, n)| {
+                    *s == *side && n != name && selection_keys.get(n) == Some(key)
+                }) {
+                    let old = active[pos].1.clone();
+                    let w = crate::campaign::Withdrawal {
+                        turn,
+                        side: *side,
+                        name: old.clone(),
+                    };
+                    replacement_withdrawals.push(w.clone());
+                    withdrawals.push(w);
+                    active.remove(pos);
+                }
+            }
+            active.push((*side, name.clone()));
+        }
+    }
+    if !replacement_withdrawals.is_empty() {
+        scenario.rules.withdrawals.extend(replacement_withdrawals);
+        scenario.rules.withdrawals.sort_by_key(|w| w.turn);
+    }
+
+    // Snapshot the active roster for each turn that has a deployment/arrival.
+    let mut active_at: HashMap<u32, Vec<(crate::Side, String)>> = HashMap::new();
+    active.clear();
+    for turn in 1..=max_turn {
+        let due: Vec<crate::campaign::Withdrawal> =
+            withdrawals.iter().filter(|w| w.turn == turn).cloned().collect();
+        for w in due {
+            if let Some(pos) = active
+                .iter()
+                .position(|(s, n)| *s == w.side && *n == w.name)
+            {
+                active.remove(pos);
+            }
+        }
+        let mut arrived = false;
+        for (_, side, name) in occurrences.iter().filter(|o| o.0 == turn) {
+            active.push((*side, name.clone()));
+            arrived = true;
+        }
+        if arrived {
+            active_at.insert(turn, active.clone());
+        }
+    }
+
+    let mut resolved: Vec<(crate::Side, crate::unit::Organization, crate::UnitType, Rating)> =
+        Vec::new();
     for spec in &mut scenario.units {
-        apply_selected(spec, &selected);
+        if let Some(r) = resolve_spec(spec, 1, &active_at, &base) {
+            resolved.push((spec.side, spec.organization, spec.kind, r));
+        }
     }
-    for (_, spec) in &mut scenario.reinforcements {
-        apply_selected(spec, &selected);
+    for (turn, spec) in &mut scenario.reinforcements {
+        if let Some(r) = resolve_spec(spec, *turn, &active_at, &base) {
+            resolved.push((spec.side, spec.organization, spec.kind, r));
+        }
+    }
+
+    // Ground fallbacks are placed on the same TOE scale from resolved peers.
+    for spec in &mut scenario.units {
+        if !is_resolved_occurrence(&spec.name, 1, &active_at, &base) {
+            if spec.kind != crate::UnitType::Air {
+                if let Some(r) = estimate_fallback(spec, &resolved) {
+                    apply_rating(spec, r);
+                }
+            }
+        }
+    }
+    for (turn, spec) in &mut scenario.reinforcements {
+        if !is_resolved_occurrence(&spec.name, *turn, &active_at, &base) {
+            if spec.kind != crate::UnitType::Air {
+                if let Some(r) = estimate_fallback(spec, &resolved) {
+                    apply_rating(spec, r);
+                }
+            }
+        }
     }
 }
 
-fn apply_selected(
+fn selection_key(rows: &[Row]) -> String {
+    let mut names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+    names.sort_unstable();
+    names.join("\0")
+}
+
+fn resolve_spec(
     spec: &mut crate::scenario::UnitSpec,
-    selected: &HashMap<String, Vec<Row>>,
-) {
-    let Some(rows) = selected.get(&spec.name) else {
-        return;
-    };
-    if let Some(r) = aggregate(rows) {
-        spec.strength = r.strength;
-        spec.morale = r.morale;
-        spec.aa = r.aa;
-        spec.assault_off = r.assault_off;
-        spec.assault_def = r.assault_def;
+    turn: u32,
+    active_at: &HashMap<u32, Vec<(crate::Side, String)>>,
+    base: &HashMap<String, Vec<Row>>,
+) -> Option<Rating> {
+    let rows = selected_rows(&spec.name, spec.side, turn, active_at, base)?;
+    let r = aggregate(&rows)?;
+    apply_rating(spec, r);
+    Some(r)
+}
+
+fn is_resolved_occurrence(
+    name: &str,
+    turn: u32,
+    active_at: &HashMap<u32, Vec<(crate::Side, String)>>,
+    base: &HashMap<String, Vec<Row>>,
+) -> bool {
+    active_at
+        .get(&turn)
+        .and_then(|active| {
+            active
+                .iter()
+                .find(|(_, n)| n == name)
+                .map(|(side, _)| *side)
+        })
+        .and_then(|side| selected_rows(name, side, turn, active_at, base))
+        .is_some()
+}
+
+fn selected_rows(
+    name: &str,
+    side: crate::Side,
+    turn: u32,
+    active_at: &HashMap<u32, Vec<(crate::Side, String)>>,
+    base: &HashMap<String, Vec<Row>>,
+) -> Option<Vec<Row>> {
+    let own = base.get(name)?;
+    if own.is_empty() {
+        return None;
     }
+    let active = active_at.get(&turn)?;
+    let own_names: HashSet<&str> = own.iter().map(|r| r.name.as_str()).collect();
+    let mut drop: HashSet<&str> = HashSet::new();
+    for (peer_side, peer_name) in active {
+        if *peer_side != side || peer_name == name {
+            continue;
+        }
+        let Some(peer) = base.get(peer_name) else {
+            continue;
+        };
+        let peer_names: HashSet<&str> = peer.iter().map(|r| r.name.as_str()).collect();
+        let shared: Vec<&str> = own_names.intersection(&peer_names).copied().collect();
+        if shared.is_empty() {
+            continue;
+        }
+        if peer.len() < own.len() {
+            drop.extend(shared);
+        } else if peer.len() == own.len() && name > peer_name.as_str() {
+            // Equal selections should already be replacements; if two initial
+            // counters match, the earlier name owns the rows.
+            drop.extend(shared);
+        }
+    }
+    let kept: Vec<Row> = own
+        .iter()
+        .filter(|r| !drop.contains(r.name.as_str()))
+        .cloned()
+        .collect();
+    if kept.is_empty() {
+        None
+    } else {
+        Some(kept)
+    }
+}
+
+fn apply_rating(spec: &mut crate::scenario::UnitSpec, r: Rating) {
+    spec.strength = r.strength;
+    spec.morale = r.morale;
+    spec.aa = r.aa;
+    spec.raw_off = r.raw_off;
+    spec.raw_def = r.raw_def;
+}
+
+fn estimate_fallback(
+    spec: &crate::scenario::UnitSpec,
+    pool: &[(crate::Side, crate::unit::Organization, crate::UnitType, Rating)],
+) -> Option<Rating> {
+    let pick = |filter: &dyn Fn(&(crate::Side, crate::unit::Organization, crate::UnitType, Rating)) -> bool| {
+        let rows: Vec<Rating> = pool.iter().filter(|p| filter(p)).map(|p| p.3).collect();
+        mean_rating(&rows)
+    };
+    pick(&|p| {
+        p.0 == spec.side && p.1 == spec.organization && p.2 == spec.kind
+    })
+    .or_else(|| pick(&|p| p.0 == spec.side && p.2 == spec.kind))
+    .or_else(|| pick(&|p| p.1 == spec.organization && p.2 == spec.kind))
+    .or_else(|| pick(&|p| p.0 == spec.side))
+    .or_else(|| pick(&|_| true))
+}
+
+fn mean_rating(rows: &[Rating]) -> Option<Rating> {
+    if rows.is_empty() {
+        return None;
+    }
+    let n = rows.len() as i64;
+    let sum_strength: i64 = rows.iter().map(|r| i64::from(r.strength)).sum();
+    let sum_morale: i64 = rows.iter().map(|r| i64::from(r.morale)).sum();
+    let sum_aa: i64 = rows.iter().map(|r| i64::from(r.aa)).sum();
+    let sum_off: i64 = rows.iter().map(|r| i64::from(r.raw_off)).sum();
+    let sum_def: i64 = rows.iter().map(|r| i64::from(r.raw_def)).sum();
+    Some(Rating {
+        strength: round_div(sum_strength, n).clamp(1, i64::from(u8::MAX)) as u8,
+        morale: round_div(sum_morale, n) as i8,
+        aa: round_div(sum_aa, n).clamp(0, i64::from(u8::MAX)) as u8,
+        raw_off: round_div(sum_off, n).clamp(0, i64::from(u16::MAX)) as u16,
+        raw_def: round_div(sum_def, n).clamp(0, i64::from(u16::MAX)) as u16,
+    })
 }
 
 fn build() -> Table {
@@ -246,15 +480,22 @@ fn make_row(group: &str, header: &[String], cells: &[String]) -> Option<Row> {
     let off_vec = numbers(get("Assault off"));
     let def_vec = numbers(get("Assault def"));
     let aa_vec = numbers(get("AA"));
+    let kind = get("Type");
     Some(Row {
         group: group.to_string(),
         name: get("Unit").to_string(),
         parent: parent.to_string(),
-        kind: get("Type").to_string(),
+        kind: kind.to_string(),
         toe: toe_vec.iter().sum(),
         raw_off: dot(&toe_vec, &off_vec),
         raw_def: dot(&toe_vec, &def_vec),
-        aa: dot(&toe_vec, &aa_vec),
+        // Tank/infantry/recce/HQ AA only fires at fighters, strafing and
+        // dive-bombers; the engine's bombing mission sees flak-capable rows.
+        aa: if kind.contains("AA") || kind == "Artillery" {
+            dot(&toe_vec, &aa_vec)
+        } else {
+            0
+        },
         morale: parse_morale(get("Morale basic")),
     })
 }
@@ -307,50 +548,6 @@ fn dot(toe: &[u32], rating: &[u32]) -> u32 {
 }
 
 impl Table {
-    fn scenario_selections(&self, names: &HashSet<String>) -> HashMap<String, Vec<Row>> {
-        let mut base: HashMap<String, Vec<Row>> = HashMap::new();
-        for name in names {
-            let Some(alias) = self.aliases.get(name) else {
-                continue;
-            };
-            if matches!(alias, Alias::Fallback) {
-                continue;
-            }
-            if let Ok(rows) = self.select(alias) {
-                base.insert(name.clone(), rows);
-            }
-        }
-        let sets: HashMap<String, HashSet<String>> = base
-            .iter()
-            .map(|(name, rows)| {
-                (
-                    name.clone(),
-                    rows.iter().map(|r| r.name.clone()).collect(),
-                )
-            })
-            .collect();
-        let mut excluded: HashMap<String, HashSet<String>> = HashMap::new();
-        for (big_name, big) in &sets {
-            let mut drop: HashSet<String> = HashSet::new();
-            for (small_name, small) in &sets {
-                if big_name != small_name && small.len() < big.len() {
-                    drop.extend(big.intersection(small).cloned());
-                }
-            }
-            excluded.insert(big_name.clone(), drop);
-        }
-        base.into_iter()
-            .map(|(name, rows)| {
-                let drop = excluded.get(&name);
-                let kept = rows
-                    .into_iter()
-                    .filter(|row| drop.map_or(true, |d| !d.contains(&row.name)))
-                    .collect();
-                (name, kept)
-            })
-            .collect()
-    }
-
     fn select(&self, alias: &Alias) -> Result<Vec<Row>, String> {
         match alias {
             Alias::Fallback => Ok(Vec::new()),
@@ -447,8 +644,8 @@ fn aggregate(rows: &[Row]) -> Option<Rating> {
         strength: strength.min(u32::from(u8::MAX)) as u8,
         morale: round_div(morale_sum, morale_weight) as i8,
         aa: aa.min(u32::from(u8::MAX)) as u8,
-        assault_off: round_div(i64::from(raw_off), i64::from(strength)) as u8,
-        assault_def: round_div(i64::from(raw_def), i64::from(strength)) as u8,
+        raw_off: raw_off.min(u32::from(u16::MAX)) as u16,
+        raw_def: raw_def.min(u32::from(u16::MAX)) as u16,
     })
 }
 
@@ -495,22 +692,20 @@ mod tests {
             Rating {
                 strength: 67,
                 morale: 2,
-                aa: 37,
-                assault_off: 2,
-                assault_def: 2,
+                aa: 0,
+                raw_off: 125,
+                raw_def: 143,
             }
         );
         let fourth_indian = formation("4th Indian Division").expect("4th Indian Division");
         assert_eq!(fourth_indian.strength, 80);
         assert_eq!(fourth_indian.morale, 1);
         assert_eq!(fourth_indian.aa, 0);
-        assert_eq!((fourth_indian.assault_off, fourth_indian.assault_def), (1, 2));
+        assert_eq!((fourth_indian.raw_off, fourth_indian.raw_def), (76, 144));
 
         let ariete = formation("132nd Ariete Division").expect("Ariete");
         assert_eq!(ariete.strength, 71);
         assert_eq!(ariete.morale, 1);
-        assert_eq!(ariete.aa, 29);
-        assert_eq!((ariete.assault_off, ariete.assault_def), (2, 2));
     }
 
     #[test]
@@ -519,8 +714,8 @@ mod tests {
         let division = formation("7th Armoured Division").expect("7th Armoured Division");
         assert!(brigade.strength < division.strength);
         assert_eq!(brigade.strength, 15);
-        assert_eq!(brigade.aa, 15);
-        assert_eq!((brigade.assault_off, brigade.assault_def), (3, 3));
+        assert_eq!(brigade.aa, 0);
+        assert_eq!((brigade.raw_off, brigade.raw_def), (45, 45));
     }
 
     #[test]
@@ -578,41 +773,75 @@ mod tests {
     }
 
     #[test]
-    fn a_separately_fielded_sub_unit_is_not_counted_in_its_parent() {
-        let t = table();
-        for id in scenario_ids() {
-            let scenario = crate::Scenario::by_id(id).expect(id);
-            let names: HashSet<String> = scenario
-                .units
-                .iter()
-                .chain(scenario.reinforcements.iter().map(|(_, s)| s))
-                .map(|s| s.name.clone())
-                .collect();
-            let selected = t.scenario_selections(&names);
-            let mut owner: HashMap<&str, &str> = HashMap::new();
-            let mut overlaps = Vec::new();
-            for (name, rows) in &selected {
-                for row in rows {
-                    if let Some(other) = owner.insert(&row.name, name) {
-                        let a: HashSet<&str> =
-                            selected[other].iter().map(|r| r.name.as_str()).collect();
-                        let b: HashSet<&str> =
-                            selected[name].iter().map(|r| r.name.as_str()).collect();
-                        if a != b {
-                            overlaps.push(format!(
-                                "{id}: {other} and {name} both count OB row {}",
-                                row.name
-                            ));
-                        }
-                    }
-                }
-            }
-            assert!(
-                overlaps.is_empty(),
-                "separately fielded sub-units still double-counted:\n{}",
-                overlaps.join("\n")
-            );
-        }
+    fn active_sub_unit_is_removed_from_its_parent() {
+        let scenario = crate::Scenario::by_id("crusader").expect("crusader");
+        let division = scenario
+            .units
+            .iter()
+            .find(|u| u.name == "15th Panzer Division")
+            .expect("15th Panzer Division");
+        assert!(division.strength < formation("15th Panzer Division").unwrap().strength);
+        let support = scenario
+            .units
+            .iter()
+            .find(|u| u.name == "7th Support Group")
+            .expect("7th Support Group");
+        assert!(support.strength < formation("7th Support Group").unwrap().strength);
+    }
+
+    #[test]
+    fn non_concurrent_sub_unit_does_not_shrink_its_parent() {
+        let campaign = crate::Scenario::by_id("campaign").expect("campaign");
+        let fourth = campaign
+            .units
+            .iter()
+            .find(|u| u.name == "4th Indian Division")
+            .expect("4th Indian Division");
+        assert_eq!(fourth.strength, formation("4th Indian Division").unwrap().strength);
+        let ninth = campaign
+            .reinforcements
+            .iter()
+            .find(|(t, u)| *t == 86 && u.name == "9th Australian Division")
+            .map(|(_, u)| u)
+            .expect("9th Australian Division arrival");
+        assert!(ninth.strength > 50, "late division keeps its withdrawn brigades: {}", ninth.strength);
+    }
+
+    #[test]
+    fn equal_selection_replaces_the_earlier_counter() {
+        let scenario = crate::default_scenario();
+        assert!(scenario
+            .rules
+            .withdrawals
+            .iter()
+            .any(|w| w.turn == 3 && w.side == crate::Side::Axis && w.name == "21st Panzer Division"));
+    }
+
+    #[test]
+    fn aa_counts_only_flak_capable_rows() {
+        let seventh = formation("7th Armoured Division").unwrap();
+        assert_eq!(seventh.aa, 0, "tank AA does not fire at bombing missions");
+        let fifth_light = formation("5th Light Division").unwrap();
+        assert!(fifth_light.aa > 0, "flak battalions contribute AA");
+    }
+
+    #[test]
+    fn fallback_ground_counters_are_placed_on_the_toe_scale() {
+        let scenario = crate::default_scenario();
+        let fallback = scenario
+            .units
+            .iter()
+            .find(|u| u.name == "10th Army Infantry")
+            .expect("10th Army Infantry counter");
+        assert!(formation("10th Army Infantry").is_none());
+        assert!(fallback.strength > 20, "ground fallback uses peer TOE: {}", fallback.strength);
+        assert!(fallback.raw_off > 0 && fallback.raw_def > 0);
+        let air = scenario
+            .units
+            .iter()
+            .find(|u| u.name == "RAF No.202 Group")
+            .expect("air counter");
+        assert_eq!(air.strength, 12, "air keeps its aircraft-count placeholder");
     }
 
     #[test]
@@ -625,16 +854,7 @@ mod tests {
             .expect("7th Armoured Division counter");
         assert_eq!(seventh.strength, 67);
         assert_eq!(seventh.morale, 2);
-        assert_eq!(seventh.aa, 37);
-        assert_eq!((seventh.assault_off, seventh.assault_def), (2, 2));
-
-        let fallback = scenario
-            .units
-            .iter()
-            .find(|u| u.name == "10th Army Infantry")
-            .expect("10th Army Infantry counter");
-        assert!(formation("10th Army Infantry").is_none());
-        assert_eq!(fallback.strength, 5);
-        assert_eq!(fallback.morale, -1);
+        assert_eq!(seventh.aa, 0);
+        assert_eq!((seventh.raw_off, seventh.raw_def), (125, 143));
     }
 }

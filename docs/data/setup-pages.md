@@ -91,11 +91,13 @@ this engine, and where they still are not the print:
   Counting both double-books the same troops.
 - **Published ratings replace the placeholder bands.** Each scenario counter maps to OB
   rows through `crates/engine/data/ob-aliases.tsv`. Strength is total TOE points; close
-  assault is raw assault points ÷ TOE; AA is summed `TOE × AA`; morale is the
-  TOE-weighted basic morale; rows also selected by a separately fielded sub-unit in the same
-  scenario are removed from the larger selection so the troops are not counted twice.
-  Unresolved or air counters keep their type placeholders (see `RULES-COVERAGE.md`). The printed
-  `Sabratha` reduction (§61.41) is kept.
+  assault carries raw assault points (`sum(TOE × rating)`); AA is summed flak-capable
+  `TOE × AA`; morale is the TOE-weighted basic morale. Ratings use the counters actually on
+  the map at that deployment/arrival (honouring withdrawals); shared rows are removed from the
+  larger selection and an identical selection arriving later replaces the earlier counter.
+  Ground fallbacks take a peer average of the same side/organization/type so they stay on the TOE
+  scale; air groups keep their aircraft counts (see `RULES-COVERAGE.md`). The printed `Sabratha`
+  reduction (§61.41) is kept.
 - **The Tripoli holding box is off the map.** In `desert-fox` the divisions printed as
   being in Tripoli (Trento, Sabratha, XXI Corps Arty) stand at the western map edge, and
   their supply is the nearest on-map port, Ras el Ali.

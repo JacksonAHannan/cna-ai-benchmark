@@ -146,12 +146,12 @@ pub struct Unit {
     pub morale: i8,
     /// In contact with the enemy (Engaged, §15.93): cannot move, only attack.
     pub contact: bool,
-    /// Published anti-aircraft (flak) points brought by the formation's TOE.
+    /// Published anti-aircraft (flak) points at full strength.
     pub aa: u8,
-    /// Close-assault rating per TOE point, attacking (§4.46).
-    pub assault_off: u8,
-    /// Close-assault rating per TOE point, defending (§4.46).
-    pub assault_def: u8,
+    /// Raw close-assault points at full strength, attacking (§4.46).
+    pub raw_off: u16,
+    /// Raw close-assault points at full strength, defending (§4.46).
+    pub raw_def: u16,
 }
 
 /// Placeholder AA used only when the OB roster has no usable row for a counter.
@@ -188,7 +188,7 @@ impl Unit {
         morale: i8,
         hex: Hex,
     ) -> Self {
-        let (assault_off, assault_def) = placeholder_assault(kind);
+        let (off, def) = placeholder_assault(kind);
         Unit::rated(
             id,
             name,
@@ -199,8 +199,8 @@ impl Unit {
             organization,
             morale,
             placeholder_aa(kind),
-            assault_off,
-            assault_def,
+            u16::from(strength) * u16::from(off),
+            u16::from(strength) * u16::from(def),
             hex,
         )
     }
@@ -216,8 +216,8 @@ impl Unit {
         organization: Organization,
         morale: i8,
         aa: u8,
-        assault_off: u8,
-        assault_def: u8,
+        raw_off: u16,
+        raw_def: u16,
         hex: Hex,
     ) -> Self {
         let fuel_capacity = match kind {
@@ -260,9 +260,33 @@ impl Unit {
             morale,
             contact: false,
             aa,
-            assault_off,
-            assault_def,
+            raw_off,
+            raw_def,
         }
+    }
+
+    fn scaled(value: u32, strength: u8, max_strength: u8) -> u32 {
+        if value == 0 || strength == 0 || max_strength == 0 {
+            0
+        } else {
+            (value * u32::from(strength) + u32::from(max_strength) / 2)
+                / u32::from(max_strength)
+        }
+    }
+
+    /// Effective raw close-assault attack strength at the current TOE (§4.46).
+    pub fn current_raw_off(&self) -> u32 {
+        Self::scaled(u32::from(self.raw_off), self.strength, self.max_strength)
+    }
+
+    /// Effective raw close-assault defence strength at the current TOE (§4.46).
+    pub fn current_raw_def(&self) -> u32 {
+        Self::scaled(u32::from(self.raw_def), self.strength, self.max_strength)
+    }
+
+    /// Effective flak points at the current TOE (§46: TOE × AA rating).
+    pub fn current_aa(&self) -> u32 {
+        Self::scaled(u32::from(self.aa), self.strength, self.max_strength)
     }
 
     pub fn eliminated(&self) -> bool {
@@ -281,5 +305,38 @@ impl Unit {
         } else {
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ratings_scale_with_surviving_toe() {
+        let mut unit = Unit::rated(
+            1,
+            "test",
+            Side::Allied,
+            Nationality::British,
+            UnitType::Infantry,
+            10,
+            Organization::Brigade,
+            0,
+            12,
+            125,
+            143,
+            Hex::new(0, 0),
+        );
+        assert_eq!(unit.current_aa(), 12);
+        assert_eq!(unit.current_raw_off(), 125);
+        assert_eq!(unit.current_raw_def(), 143);
+        unit.strength = 5;
+        assert_eq!(unit.current_aa(), 6);
+        assert_eq!(unit.current_raw_off(), 63);
+        assert_eq!(unit.current_raw_def(), 72);
+        unit.strength = 0;
+        assert_eq!(unit.current_aa(), 0);
+        assert_eq!(unit.current_raw_off(), 0);
     }
 }

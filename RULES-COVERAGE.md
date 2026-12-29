@@ -55,16 +55,19 @@ implemented.
   published roster row come from the order of battle (`docs/data/ob-sample*.md`) through
   `crates/engine/src/ob.rs` and `crates/engine/data/ob-aliases.tsv`. One engine counter covers a
   formation, so its ratings are aggregated over the selected OB rows: strength is total TOE points,
-  close-assault ratings are raw assault points ÷ TOE, AA is summed `TOE × AA`, and morale is the
-  TOE-weighted average of basic morale. When a scenario fields a parent and a separately named
-  sub-unit whose OB selection shares rows, those shared rows are removed from the larger
-  selection so the troops are not counted twice. The same rule applies to both sides, and the
-  combat model uses published actual strength `round(raw / 10)` (§3.5) with losses converted back
-  to TOE points (§15.83).
-- Nine counters have no usable published row (headquarters/garrison abstractions and air groups) and
-  keep the old type placeholders: `10th Army Infantry`, `22nd Guards Bde`, `22nd Guards Brigade`,
-  `32nd Army Tank Bde`, `61st Sirte Division`, `62nd Marmarica Division`, `63rd Cirene Division`,
-  `RAF No.202 Group` and `Regia Aeronautica`.
+  close-assault carries raw assault points (`sum(TOE × rating)`), AA is summed flak-capable
+  `TOE × AA` (tank/infantry/recce/HQ AA is not used against bombing), and morale is the
+  TOE-weighted average of basic morale. Ratings are resolved against counters on the map at that
+  deployment or arrival, honouring withdrawals: a parent keeps troops whose sub-unit only arrives
+  after the parent has been recalled, an active sub-unit's shared rows are removed from its
+  parent, and an identical selection arriving later replaces the earlier counter. The same rule
+  applies to both sides. Combat uses published actual strength `round(raw / 10)` (§3.5), scales
+  raw/AA totals by surviving TOE, and applies losses as TOE percentages (§15.83).
+- Nine counters have no usable published row: `10th Army Infantry`, `22nd Guards Bde`,
+  `22nd Guards Brigade`, `32nd Army Tank Bde`, `61st Sirte Division`, `62nd Marmarica Division`,
+  `63rd Cirene Division`, `RAF No.202 Group` and `Regia Aeronautica`. Ground counters take a peer
+  average of the same side/organization/type, keeping them on the TOE scale; the two air groups
+  keep their aircraft-count placeholders.
 - **Reduced teaching scenario (`compass`)**: uses hand-picked weekly port capacities; the full-map
   scenarios use the published §55.3 chart (tons per Operations Stage × 3 stages/week, with
   efficiency scaling, bomb damage and recovery).
@@ -72,8 +75,8 @@ implemented.
 ## Reconstruction log
 
 - **Scenario rosters**: real formation names (e.g. 7th Armoured, Afrika Korps) at reduced counter
-  counts; published OB ratings are aggregated onto one counter per formation, while the nine
-  unresolved/air names above keep type placeholders.
+  counts; published OB ratings are aggregated onto one counter per formation. The nine unresolved
+  names above use peer TOE averages on the ground and aircraft counts for the two air groups.
 - **Tonnage units**: convoys convert the monthly chart tonnage to weekly supply points (1 point ≈ 1 ton)
   by dividing by four weeks to a month; there is no ÷500 scale. Full-map port capacities use the
   published §55.3 per-stage tonnage multiplied by the three Operations Stages in a week.
