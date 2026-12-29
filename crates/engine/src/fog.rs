@@ -3,8 +3,8 @@
 use crate::events::Event;
 use crate::map::{Hex, Terrain};
 use crate::side::Side;
-use crate::state::GameState;
-use crate::unit::{Unit, UnitId, UnitType};
+use crate::state::{GameState, SupplyShortage};
+use crate::unit::{SupplyShortageReason, Unit, UnitId, UnitType};
 use serde::{Deserialize, Serialize};
 
 /// CNA's five staff roles — the observation partition of a side (one agent per
@@ -34,6 +34,11 @@ impl Role {
             Role::RearArea => false,
         }
     }
+
+    /// In 5v5 play only the CinC sets the side's standing supply order.
+    pub fn sets_supply_order(self) -> bool {
+        matches!(self, Role::CinC)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -49,6 +54,58 @@ pub struct DepotView {
     pub name: String,
     pub side: Side,
     pub capacity: u32,
+}
+
+/// The viewer's supply picture: standing order, trucks, depot stocks and the
+/// shortages already suffered this week or forecast for next week.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SupplyView {
+    /// Standing priority order, highest priority first. Units not listed get
+    /// no supply next week.
+    pub orders: Vec<UnitId>,
+    pub trucks_free: u32,
+    pub trucks_weekly: u32,
+    pub depots: Vec<DepotStockView>,
+    /// Units that will go short next week under the current orders.
+    pub shortages_next_week: Vec<SupplyShortageView>,
+    /// Units that went short in this week's supply phase, and what it cost.
+    pub shortages_this_week: Vec<SupplyShortageView>,
+    /// Staff role receiving this observation in 5v5 play; None for a side-level agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DepotStockView {
+    pub hex: Hex,
+    pub name: String,
+    pub stock: u32,
+    pub capacity: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SupplyShortageView {
+    pub unit: UnitId,
+    pub name: String,
+    pub reason: SupplyShortageReason,
+    pub demand: u32,
+    #[serde(default)]
+    pub water_lost: u32,
+    #[serde(default)]
+    pub strength_lost: u32,
+}
+
+impl From<SupplyShortage> for SupplyShortageView {
+    fn from(shortage: SupplyShortage) -> Self {
+        SupplyShortageView {
+            unit: shortage.unit,
+            name: shortage.name,
+            reason: shortage.reason,
+            demand: shortage.demand,
+            water_lost: shortage.water_lost,
+            strength_lost: shortage.strength_lost,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -121,6 +178,8 @@ pub struct Observation {
     /// re-deciding from scratch this week, which is how a unit spends eleven weeks in
     /// one neighbourhood: nothing it decided last week survives the turn.
     pub plans: Vec<PlanView>,
+    /// Supply orders, trucks, depot stocks and shortages for the viewer.
+    pub supply: SupplyView,
 }
 
 /// One unit's standing intent, as its owner wrote it.
@@ -334,6 +393,58 @@ impl GameState {
             role_views,
             moves,
             plans: self.plan_views(side),
+            supply: self.supply_view(side),
+        }
+    }
+
+    fn supply_view(&self, side: Side) -> SupplyView {
+        let orders: Vec<UnitId> = self
+            .supply_order(side)
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.units
+                    .get(id)
+                    .is_some_and(|u| u.side == side && !u.eliminated())
+            })
+            .collect();
+        let depots = self
+            .depots_of(side)
+            .into_iter()
+            .filter_map(|hex| {
+                let name = self
+                    .map
+                    .get(hex)
+                    .and_then(|m| m.site.as_ref())
+                    .and_then(|s| s.depot())
+                    .map(|(_, name, _)| name.to_string())?;
+                Some(DepotStockView {
+                    hex,
+                    name,
+                    stock: self.depot_stock.get(&hex).copied().unwrap_or(0),
+                    capacity: self.depot_limit(hex),
+                })
+            })
+            .collect();
+        SupplyView {
+            orders,
+            trucks_free: self.trucks.get(&side).copied().unwrap_or(0),
+            trucks_weekly: self.truck_pool_for(side),
+            depots,
+            shortages_next_week: self
+                .supply_forecast(side)
+                .into_iter()
+                .map(SupplyShortageView::from)
+                .collect(),
+            shortages_this_week: self
+                .supply_shortages
+                .get(&side)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(SupplyShortageView::from)
+                .collect(),
+            role: None,
         }
     }
 
@@ -714,6 +825,7 @@ impl GameState {
     pub fn role_observation(&self, role: Role, side: Side) -> Observation {
         let mut obs = self.observation(side);
         obs.units.retain(|u| u.side != side || role.controls(u));
+        obs.supply.role = Some(role);
         obs
     }
 }

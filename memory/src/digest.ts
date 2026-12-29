@@ -22,6 +22,11 @@ export interface DigestEvent {
   defender?: number;
   name?: string;
   status?: string;
+  reason?: string;
+  demand?: number;
+  water_lost?: number;
+  strength_lost?: number;
+  units?: number[];
   amount?: number;
   rate_percent?: number;
   tons?: number;
@@ -40,6 +45,10 @@ export interface TurnDigest {
   refusals: Record<string, number>;
   evaporated: Record<string, number>;
   outOfSupply: Record<string, number>;
+  shortageReasons: Record<string, number>;
+  shortageUnits: string[];
+  supplyWaterLost: number;
+  supplyStrengthLost: number;
   pastaDraws: number;
   eliminated: string[];
   reinforcementNames: string[];
@@ -56,6 +65,10 @@ export function digestTurn(events: DigestEvent[], turn: number): TurnDigest {
     refusals: {},
     evaporated: {},
     outOfSupply: {},
+    shortageReasons: {},
+    shortageUnits: [],
+    supplyWaterLost: 0,
+    supplyStrengthLost: 0,
     pastaDraws: 0,
     eliminated: [],
     reinforcementNames: [],
@@ -86,7 +99,14 @@ export function digestTurn(events: DigestEvent[], turn: number): TurnDigest {
         if (event.status === 'outOfSupply') {
           const side = event.side ?? 'unknown';
           digest.outOfSupply[side] = (digest.outOfSupply[side] ?? 0) + 1;
+          const reason = event.reason ?? 'unknown';
+          digest.shortageReasons[reason] = (digest.shortageReasons[reason] ?? 0) + 1;
+          digest.shortageUnits.push(`${event.name ?? 'unit'} (${reason})`);
         }
+        break;
+      case 'supplyCost':
+        digest.supplyWaterLost += event.water_lost ?? 0;
+        digest.supplyStrengthLost += event.strength_lost ?? 0;
         break;
       case 'pasta':
         digest.pastaDraws += 1;
@@ -126,6 +146,14 @@ export function renderDigest(digest: TurnDigest): string {
   if (evaporated > 0) parts.push(`evaporated ${list(digest.evaporated, evaporated, 'fuel')}`);
   const starving = Object.values(digest.outOfSupply).reduce((a, b) => a + b, 0);
   if (starving > 0) parts.push(`out of supply ${list(digest.outOfSupply, starving, 'unit-reports')}`);
+  const shortageReasons = Object.values(digest.shortageReasons).reduce((a, b) => a + b, 0);
+  if (shortageReasons > 0) {
+    parts.push(`shortage reasons ${list(digest.shortageReasons, shortageReasons, 'unit-reports')}`);
+    if (digest.shortageUnits.length > 0) parts.push(`shortages ${digest.shortageUnits.join(', ')}`);
+  }
+  if (digest.supplyWaterLost > 0 || digest.supplyStrengthLost > 0) {
+    parts.push(`supply cost water ${digest.supplyWaterLost} strength ${digest.supplyStrengthLost}`);
+  }
   if (digest.pastaDraws > 0) parts.push(`pasta water ${digest.pastaDraws}`);
   if (digest.eliminated.length > 0) parts.push(`eliminated ${digest.eliminated.join(', ')}`);
   if (digest.reinforcementNames.length > 0) parts.push(`arrived ${digest.reinforcementNames.join(', ')}`);

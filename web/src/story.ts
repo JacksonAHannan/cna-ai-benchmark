@@ -74,12 +74,25 @@ export interface RecordAction {
   goal?: Hex;
   note?: string | null;
   unit?: number;
+  /** `supplyOrder`: the standing priority list, highest first. */
+  units?: number[];
   attacker?: number;
   /** A unit id for `attack`, a hex for `airRecon`/`bomb`. */
   target?: number | Hex;
   squadron?: number;
   path?: Hex[];
 }
+
+/** The engine's four reasons a unit went short, in the words a viewer needs. */
+export const SUPPLY_REASONS: Record<string, string> = {
+  noOrder: 'no supply order',
+  noStock: 'no stock',
+  noTrucks: 'no trucks',
+  outOfReach: 'out of reach',
+};
+
+export const supplyReasonText = (reason: unknown): string =>
+  SUPPLY_REASONS[String(reason ?? '')] ?? 'no supply';
 
 export interface RejectedAction {
   action?: RecordAction;
@@ -226,6 +239,13 @@ export function applyEvent(
     case 'supply': {
       const unit = units.get(event.unit!);
       if (unit) unit.supply = event.status ?? unit.supply;
+      return unit ? { unit } : null;
+    }
+    case 'supplyCost': {
+      const unit = units.get(event.unit!);
+      if (unit && event.strength_lost) {
+        unit.strength = Math.max(0, unit.strength - event.strength_lost);
+      }
       return unit ? { unit } : null;
     }
     default:
@@ -427,6 +447,8 @@ export interface SideWeek {
   strength: number;
   inSupply: number;
   outOfSupply: number;
+  /** Standing supply priority list after this week's accepted orders. */
+  supply_order: number[];
   /** Accepted `plan` actions: standing intents the side chose to declare. */
   plans: number;
   moves: number;
@@ -491,6 +513,7 @@ export function buildStory(record: RecordFile, scene: Scene): Story {
   // objective as a capture.
   const opening = objectiveControl(scene, units, places);
   const snapshots: Map<number, BroadcastUnit>[] = [];
+  const supplyOrders: Record<Side, number[]> = { Allied: [], Axis: [] };
   const byTurn = new Map<number, Event[]>();
   for (const event of record?.events ?? []) {
     if (event.turn == null) continue;
@@ -509,11 +532,15 @@ export function buildStory(record: RecordFile, scene: Scene): Story {
       const decisions = (record.decisions ?? []).filter((d) => d.turn === turn && d.side === side);
       const accepted = decisions.flatMap((d) => d.accepted ?? []);
       const refused: RejectedAction[] = decisions.flatMap((d) => d.rejected ?? []);
+      for (const action of accepted) {
+        if (action.type === 'supplyOrder') supplyOrders[side] = [...(action.units ?? [])];
+      }
       sides[side] = {
         units: mine.length,
         strength: mine.reduce((sum, unit) => sum + (unit.strength ?? 0), 0),
         inSupply: mine.filter((unit) => String(unit.supply).toLowerCase() === 'insupply').length,
         outOfSupply: mine.filter((unit) => String(unit.supply).toLowerCase() === 'outofsupply').length,
+        supply_order: [...supplyOrders[side]],
         plans: accepted.filter((a) => a.type === 'plan').length,
         moves: accepted.filter((a) => a.type === 'move').length,
         attacks: accepted.filter((a) => a.type === 'attack').length,

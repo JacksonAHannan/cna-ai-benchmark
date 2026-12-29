@@ -66,6 +66,23 @@ const scene: Scene = {
   horizon: 10,
 };
 
+test('supply orders are read as a priority list and explained in the plan', () => {
+  const orders = readOrders('[{"type":"supplyOrder","units":[9,6]},{"type":"endTurn"}]');
+  assert.deepEqual(orders.map((o) => o.kind), ['supplyOrder', 'endTurn']);
+  assert.deepEqual(orders[0].units, [9, 6]);
+  const groups = describePlan(buildCampaign(scene, { horizon: 10, turns: 0, winner: null, decisions: [], events: [] }), 1, orders);
+  assert.deepEqual(groups.map((g) => g.name), ['Supply order', '']);
+  assert.equal(groups[0].lines[0].text, 'Supply order: 7th Armoured → Maletti');
+  const cleared = readOrders('[{"type":"supplyOrder","units":[]}]');
+  assert.equal(describePlan(null, 1, cleared)[0].lines[0].text, 'Supply order: none (all units go short)');
+  const alias = readOrders('[{"type":"supply_order","unit":6}]');
+  assert.deepEqual(alias[0].units, [6]);
+  const aliasId = readOrders('[{"type":"supplyOrder","unitId":7}]');
+  assert.deepEqual(aliasId[0].units, [7]);
+  const aliasSnake = readOrders('[{"type":"supplyOrder","unit_id":8}]');
+  assert.deepEqual(aliasSnake[0].units, [8]);
+});
+
 test('a unit\'s orders are grouped, named and measured from where it stands', () => {
   const groups = describePlan(buildCampaign(scene, { horizon: 10, turns: 0, winner: null, decisions: [], events: [] }), 1, readOrders(REPLY));
   assert.deepEqual(groups.map((g) => g.name), ['Maletti', 'Unit 7', '']);

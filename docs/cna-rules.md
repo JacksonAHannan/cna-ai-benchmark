@@ -11,6 +11,10 @@ Mechanics and numeric data, restated in original wording; not a transcription of
 
 **Two important corrections:** the original fuel rule is **6% / temporarily 9%**, not the popular **3% / 7%** account; close assault uses a **strength-differential CRT**, not a conventional odds CRT with AE/AR/EX/DR/DE. Do not build the latter assumptions into a purportedly faithful engine.
 
+## Engine abstraction: directed supply
+
+The engine's weekly supply is player-directed rather than the full published dump/truck/rail/air delivery chain. Each side sets a standing priority list of units (`supplyOrder`); the weekly supply phase feeds listed units in order from stocked depots and the weekly truck pool, and unlisted units go short with a reported reason. Depot reach is a truck-CP haul budget, with no forward dumps, truck-route assignment, convoy cargo mix or receiving-port choice yet. See `RULES-COVERAGE.md`.
+
 ## 1. Turn sequence
 
 **Time:** approximately **one week per Game-Turn**, split into **three Operations Stages**, each representing **2–3 days**. Initiative is determined once per Game-Turn; its holder chooses whether to act first or second separately in every Operations Stage. Thus neither Axis-first nor Allied-first is permanently fixed. [R §§5.1, 7.1, 48]

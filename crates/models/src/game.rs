@@ -4,7 +4,7 @@
 //! live-spectate server so the rules-of-play stay in one place.
 
 use crate::clock::TurnClock;
-use crate::memory::{outcome_summary, outcome_text, MemorySession};
+use crate::memory::{outcome_summary, MemorySession, SupplySummary};
 use crate::record::{obs_hash, stable_hash, Decision, GameRecord, Participant, RejectedAction};
 use crate::record::RECORD_VERSION;
 use crate::{Agent, ModelError};
@@ -583,8 +583,14 @@ pub async fn run_streaming_with_time_limit(
             recorder.discard().await;
         }
     } else {
-        let outcome = summarise(&sink.decisions, state.winner, state.turn);
         for recorder in memory {
+            let outcome = summarise(
+                &sink.decisions,
+                &sink.events,
+                state.winner,
+                state.turn,
+                recorder.side(),
+            );
             recorder.flush().await;
             recorder.finish(&outcome, state.turn).await;
         }
@@ -614,20 +620,30 @@ fn action_type(action: &cna_engine::Action) -> String {
         cna_engine::Action::Attack { .. } => "attack",
         cna_engine::Action::AirRecon { .. } => "airRecon",
         cna_engine::Action::Bomb { .. } => "bomb",
+        cna_engine::Action::SetPlan { .. } => "plan",
+        cna_engine::Action::SupplyOrder { .. } => "supplyOrder",
         cna_engine::Action::Pass { .. } => "pass",
         cna_engine::Action::EndTurn { .. } => "endTurn",
-        _ => "other",
     }
     .to_string()
 }
 
 /// The line the post-game extraction reasons over: outcome plus the refusal
 /// histogram, which is the only evidence in the game of a mistake worth learning.
-fn summarise(decisions: &[Decision], winner: Option<Side>, turns: u32) -> String {
+fn summarise(
+    decisions: &[Decision],
+    events: &[Event],
+    winner: Option<Side>,
+    turns: u32,
+    side: Side,
+) -> String {
     let mut refusals: std::collections::BTreeMap<String, u32> = Default::default();
     let mut kinds: std::collections::BTreeMap<String, u32> = Default::default();
     let mut accepted = 0usize;
     for decision in decisions {
+        if decision.side != side {
+            continue;
+        }
         accepted += decision.accepted.len();
         for rejected in &decision.rejected {
             let code = rejected.code.clone().unwrap_or_else(|| "Unknown".to_string());
@@ -637,9 +653,49 @@ fn summarise(decisions: &[Decision], winner: Option<Side>, turns: u32) -> String
             *kinds.entry(action_type(action)).or_default() += 1;
         }
     }
+    let mut shortages: std::collections::BTreeMap<String, u32> = Default::default();
+    let mut supply_cost = (0u32, 0u32);
+    for event in events {
+        match event {
+            Event::Supply {
+                side: event_side,
+                status,
+                reason,
+                ..
+            } if *event_side == side && status == "outOfSupply" => {
+                let key = reason
+                    .map(|reason| reason.key().to_string())
+                    .unwrap_or_else(|| "unknown".to_string());
+                *shortages.entry(key).or_default() += 1;
+            }
+            Event::SupplyCost {
+                side: event_side,
+                water_lost,
+                strength_lost,
+                ..
+            } if *event_side == side => {
+                supply_cost.0 += water_lost;
+                supply_cost.1 += strength_lost;
+            }
+            _ => {}
+        }
+    }
     let refused: Vec<(String, u32)> = refusals.into_iter().collect();
     let by_type: Vec<(String, u32)> = kinds.into_iter().collect();
-    outcome_summary(winner, turns, decisions.len(), accepted, &refused, &by_type)
+    let supply = SupplySummary {
+        shortages: shortages.into_iter().collect(),
+        water_lost: supply_cost.0,
+        strength_lost: supply_cost.1,
+    };
+    outcome_summary(
+        winner,
+        turns,
+        decisions.iter().filter(|d| d.side == side).count(),
+        accepted,
+        &refused,
+        &by_type,
+        &supply,
+    )
 }
 
 /// Appended when the reply could not be parsed as a plan at all.
@@ -649,7 +705,8 @@ on one line with no unescaped quotes or newlines.";
 
 /// Appended to the prompt when a model answered with an empty plan.
 const EMPTY_PLAN_NUDGE: &str = "Your previous reply was an empty JSON array and the turn was not taken. \
-Return 3 to 8 actions as a JSON array, ending with {\"type\":\"endTurn\"}. Use the move menu rather than \
+Return 3 to 8 actions as a JSON array, ending with {\"type\":\"endTurn\"}; include a \
+supplyOrder alongside them when your supply priority changes. Use the move menu rather than \
 inventing paths.";
 
 /// The five staff roles in play order.
@@ -716,6 +773,9 @@ fn controlled_units(action: &Action) -> Vec<UnitId> {
         }
         Action::AirRecon { squadron, .. } | Action::Bomb { squadron, .. } => vec![*squadron],
         Action::SetPlan { unit, .. } => vec![*unit],
+        // A supply order is a side-level standing order, checked by role in the
+        // team loop (only the CinC may send it).
+        Action::SupplyOrder { .. } => vec![],
         Action::Pass | Action::EndTurn => vec![],
     }
 }
@@ -783,23 +843,33 @@ pub async fn run_streaming_team(
                     if state.is_over() {
                         break;
                     }
-                    // Role-control check: a role may only command its own units.
-                    let controls = controlled_units(action).iter().all(|&u| {
-                        state
-                            .units
-                            .get(&u)
-                            .map(|unit| role.controls(unit))
-                            .unwrap_or(false)
-                    });
+                    // Role-control check: a role may only command its own units;
+                    // the side's standing supply order belongs to the CinC alone.
+                    let controls = if matches!(action, Action::SupplyOrder { .. }) {
+                        role.sets_supply_order()
+                    } else {
+                        controlled_units(action).iter().all(|&u| {
+                            state
+                                .units
+                                .get(&u)
+                                .map(|unit| role.controls(unit))
+                                .unwrap_or(false)
+                        })
+                    };
                     if !controls {
                         if side == Side::Allied {
                             illegal_allied += 1;
                         } else {
                             illegal_axis += 1;
                         }
+                        let error = if matches!(action, Action::SupplyOrder { .. }) {
+                            "only the CinC may set the supply order".to_string()
+                        } else {
+                            format!("not {role:?}'s to command")
+                        };
                         let refusal = RejectedAction {
                             action: action.clone(),
-                            error: format!("not {role:?}'s to command"),
+                            error: error.clone(),
                             code: Some("NotControlled".to_string()),
                         };
                         sink.events(
@@ -807,7 +877,7 @@ pub async fn run_streaming_team(
                                 turn: state.turn,
                                 side,
                                 action: action.clone(),
-                                error: refusal.error.clone(),
+                                error,
                             }],
                             &state,
                         );

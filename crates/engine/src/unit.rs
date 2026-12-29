@@ -49,6 +49,42 @@ pub enum SupplyStatus {
     OutOfSupply,
 }
 
+/// Why a unit went short in a supply phase.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SupplyShortageReason {
+    /// The side's standing supply order did not list the unit.
+    NoOrder,
+    /// A reachable depot did not have enough stock for the unit's draw.
+    NoStock,
+    /// A depot was in range only by truck, and no truck points were left.
+    NoTrucks,
+    /// No owned depot could reach the unit within the haul budget or road net.
+    OutOfReach,
+}
+
+impl SupplyShortageReason {
+    pub fn key(self) -> &'static str {
+        match self {
+            SupplyShortageReason::NoOrder => "noOrder",
+            SupplyShortageReason::NoStock => "noStock",
+            SupplyShortageReason::NoTrucks => "noTrucks",
+            SupplyShortageReason::OutOfReach => "outOfReach",
+        }
+    }
+}
+
+impl std::fmt::Display for SupplyShortageReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SupplyShortageReason::NoOrder => "no order",
+            SupplyShortageReason::NoStock => "no stock",
+            SupplyShortageReason::NoTrucks => "no trucks",
+            SupplyShortageReason::OutOfReach => "out of reach",
+        })
+    }
+}
+
 /// Organizational size of a unit, largest to smallest (§9.2, §15.53).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Organization {

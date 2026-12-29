@@ -195,6 +195,21 @@ test('combat losses come off the strength the scoreboard prints', () => {
   assert.equal(story.weeks[1].sides.Axis.strength, 0);
 });
 
+test('supply attrition losses come off the strength the scoreboard prints', () => {
+  const attrition: RecordFile = {
+    turns: 1,
+    horizon: 1,
+    decisions: [],
+    events: [
+      { type: 'supply', turn: 1, side: 'Allied', unit: 1, name: 'Allied', status: 'outOfSupply', reason: 'noOrder', demand: 5 },
+      { type: 'supplyCost', turn: 1, side: 'Allied', unit: 1, name: 'Allied', water_lost: 1, strength_lost: 1 },
+    ],
+  };
+  const week = buildStory(attrition, scene()).weeks[0];
+  assert.equal(week.sides.Allied.strength, 4);
+  assert.equal(week.sides.Allied.outOfSupply, 1);
+});
+
 test('a refusal is narrated by the code the record carries', () => {
   // InvalidTarget covers three different mistakes, so the sentence must not
   // assert one of them; a code the map does not know falls back, and the engine's

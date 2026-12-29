@@ -1,6 +1,6 @@
-//! Who is out of supply at turn 1, and how far the nearest depot of their own side
-//! is — the check to run after adding a scenario, because a unit out of reach of
-//! its own dumps loses a strength point before either player moves.
+//! Each unit's starting supply status and how far the nearest depot of its own
+//! side is — a scenario check. The opening week deploys with full stocks; from
+//! week 2, supply orders decide who is fed.
 use cna_engine::scenario::Scenario;
 use cna_engine::{GameState, Side};
 

@@ -342,6 +342,10 @@ function describeAction(action: unknown): string {
   const hex = (value: unknown) =>
     value && typeof value === 'object' ? `${(value as { q?: number }).q},${(value as { r?: number }).r}` : '?';
   if (type === 'move' && path) return `move unit ${unit} ${path.map(hex).join('→')}`;
+  if (type === 'supplyOrder') {
+    const units = Array.isArray(record.units) ? record.units.join(' > ') : '';
+    return `supply order ${units || '(none)'}`;
+  }
   if (type === 'attack') return `attack unit ${target} with unit ${unit}`;
   if (type === 'airRecon') return `recon ${hex(target)} with squadron ${unit}`;
   if (type === 'bomb') return `bomb ${hex(target)} with squadron ${unit}`;
@@ -362,7 +366,13 @@ function renderEvent(event: EngineEvent): Omit<EventRow, 'seq'> | undefined {
       case 'pasta':
         return `${event.name}: ${event.note}`;
       case 'supply':
-        return `${event.name} is ${event.status}`;
+        return `${event.name} is ${event.status}${typeof event.reason === 'string' ? ` (${event.reason})` : ''}${typeof event.demand === 'number' ? `, needed ${event.demand} supply points` : ''}`;
+      case 'supplyOrder': {
+        const units = Array.isArray(event.units) ? event.units : [];
+        return `${side ?? 'A side'} set supply order: ${units.length ? units.join(' > ') : 'none'}`;
+      }
+      case 'supplyCost':
+        return `${event.name} lost ${event.water_lost} water and ${event.strength_lost} strength from a supply shortage`;
       case 'move':
         return `unit ${event.unit} moved ${hex(event.from)}→${hex(event.to)} (${event.mp_spent} mp, ${event.fuel_spent} fuel)`;
       case 'attack':

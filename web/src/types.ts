@@ -102,6 +102,10 @@ export interface Event {
   rate_percent?: number;
   tons?: number;
   status?: string;
+  demand?: number;
+  water_lost?: number;
+  strength_lost?: number;
+  units?: number[];
   error?: string;
   note?: string;
   subject?: string;

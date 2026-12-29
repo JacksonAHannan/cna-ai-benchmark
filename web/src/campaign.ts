@@ -1,7 +1,7 @@
 // Turns a game's board and record into one frame per week, so that playing,
 // scrubbing and drawing are all just a matter of picking an index.
 import type { Event, Hex, Side, Unit } from './types';
-import { applyEvent, buildStory, placeNames, refusalReason, splitError } from './story.ts';
+import { applyEvent, buildStory, placeNames, refusalReason, splitError, supplyReasonText } from './story.ts';
 import type { BroadcastUnit, RecordAction, RecordDecision, RecordFile, Scene, Story } from './story.ts';
 import { buildTurningPoints } from './turning-points.ts';
 import type { TurningPoint } from './turning-points.ts';
@@ -361,6 +361,12 @@ function orderText(campaign: Campaign, action: RecordAction, names: Map<number, 
       return `${name} attacks ${target ?? 'the enemy'}`;
     case 'plan':
       return action.goal ? `${name} heads for ${whereabouts(campaign, action.goal)}` : null;
+    case 'supplyOrder': {
+      const priority = (action.units ?? []).map((id) => names.get(id) ?? `unit ${id}`);
+      return priority.length
+        ? `Supply order: ${priority.join(' → ')}`
+        : 'Cleared the supply order (all units go short)';
+    }
     case 'airRecon':
       return `${name} scouts ${target ?? 'ahead'}`;
     case 'bomb':
@@ -391,21 +397,57 @@ export function weekOrders(campaign: Campaign, week: number): OrderRow[] {
   return rows;
 }
 
+export interface ShortageRow {
+  name: string;
+  reason: string;
+  demand: number;
+  waterLost: number;
+  strengthLost: number;
+}
+
 export interface Upkeep {
   pasta: string[];
   evaporation: { subject: string; amount: number }[];
   cut: string[];
+  shortages: ShortageRow[];
   convoy: number;
 }
 
 export function weekUpkeep(campaign: Campaign, week: number): Upkeep {
   const events = (campaign.record.events ?? []).filter((e) => e.turn === week);
+  const shortages = new Map<string, ShortageRow>();
+  const keyOf = (event: { unit?: number; name?: string }): string =>
+    event.unit != null ? `unit:${event.unit}` : `name:${event.name ?? '?'}`;
+  for (const event of events) {
+    if (event.type === 'supply' && String(event.status ?? '').toLowerCase() === 'outofsupply') {
+      shortages.set(keyOf(event), {
+        name: event.name ?? 'A unit',
+        reason: supplyReasonText(event.reason),
+        demand: event.demand ?? 0,
+        waterLost: 0,
+        strengthLost: 0,
+      });
+    } else if (event.type === 'supplyCost') {
+      const key = keyOf(event);
+      const row = shortages.get(key) ?? {
+        name: event.name ?? 'A unit',
+        reason: 'no supply',
+        demand: 0,
+        waterLost: 0,
+        strengthLost: 0,
+      };
+      row.waterLost = event.water_lost ?? 0;
+      row.strengthLost = event.strength_lost ?? 0;
+      shortages.set(key, row);
+    }
+  }
   return {
     pasta: events.filter((e) => e.type === 'pasta').map((e) => e.name ?? 'An Italian unit'),
     evaporation: events
       .filter((e) => e.type === 'evaporation')
       .map((e) => ({ subject: e.subject ?? 'Stores', amount: e.amount ?? 0 })),
     cut: (campaign.frames[week]?.units ?? []).filter((u) => u.cutSince != null).map((u) => u.name),
+    shortages: [...shortages.values()],
     convoy: events.filter((e) => e.type === 'convoy').reduce((sum, e) => sum + (e.tons ?? 0), 0),
   };
 }

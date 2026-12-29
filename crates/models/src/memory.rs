@@ -600,11 +600,39 @@ pub fn render_event(event: &Event) -> Option<MemoryEvent> {
             unit,
             name,
             status,
+            reason,
+            demand,
+        } => {
+            let mut text = format!("Game-Turn {turn}: {name} (unit {unit}) is {status}");
+            if let Some(reason) = reason {
+                text.push_str(&format!(" ({reason}, needed {demand} supply points)"));
+            }
+            ("supply", Some(*turn), Some(side.to_string()), text)
+        }
+        Event::SupplyOrder {
+            turn,
+            side,
+            units,
         } => (
-            "supply",
+            "supply-order",
             Some(*turn),
             Some(side.to_string()),
-            format!("Game-Turn {turn}: {name} (unit {unit}) is {status}"),
+            format!("Game-Turn {turn}: {side} supply order priority {units:?}"),
+        ),
+        Event::SupplyCost {
+            turn,
+            side,
+            unit,
+            name,
+            water_lost,
+            strength_lost,
+        } => (
+            "supply-cost",
+            Some(*turn),
+            Some(side.to_string()),
+            format!(
+                "Game-Turn {turn}: {name} (unit {unit}) went short: lost {water_lost} water and {strength_lost} strength"
+            ),
         ),
         Event::Convoy { turn, tons } => (
             "convoy",
@@ -720,7 +748,9 @@ fn entities_of(event: &Event) -> Vec<String> {
         Event::Elimination { unit: u, .. }
         | Event::Withdrawal { unit: u, .. }
         | Event::Supply { unit: u, .. }
+        | Event::SupplyCost { unit: u, .. }
         | Event::Pasta { unit: u, .. } => out.push(unit(*u)),
+        Event::SupplyOrder { units, .. } => out.extend(units.iter().map(|u| unit(*u))),
         Event::AirRecon { squadron, target, .. } => out.extend([unit(*squadron), hex(*target)]),
         Event::Bomb { squadron, target, .. } => out.extend([unit(*squadron), hex(*target)]),
         Event::AirSupport { squadron, target, .. } => out.extend([unit(*squadron), hex(*target)]),
@@ -738,6 +768,9 @@ fn entities_of(event: &Event) -> Vec<String> {
             Action::AirRecon { squadron, target } | Action::Bomb { squadron, target } => {
                 out.extend([unit(*squadron), hex(*target)]);
             }
+            Action::SupplyOrder { units } => {
+                out.extend(units.iter().map(|u| unit(*u)));
+            }
             _ => {}
         },
         _ => {}
@@ -752,6 +785,9 @@ fn render_action(action: &Action) -> String {
         Action::SetPlan { unit, goal, note } => match note {
             Some(note) => format!("a plan for unit {unit} to reach {} ({note})", render_hex(*goal)),
             None => format!("a plan for unit {unit} to reach {}", render_hex(*goal)),
+        },
+        Action::SupplyOrder { units } => {
+            format!("a supply order with priority {units:?}")
         },
         Action::Move { unit, path } => match path.last() {
             Some(hex) => format!("a move by unit {unit} to {}", render_hex(*hex)),
@@ -821,6 +857,8 @@ fn event_belongs_to(event: &Event, side: Side, state: &GameState) -> bool {
         | Event::TurnEnd { side: s, .. }
         | Event::PhaseStart { side: s, .. }
         | Event::Supply { side: s, .. }
+        | Event::SupplyOrder { side: s, .. }
+        | Event::SupplyCost { side: s, .. }
         | Event::Evaporation { side: s, .. }
         | Event::Elimination { side: s, .. }
         | Event::Withdrawal { side: s, .. }
@@ -883,6 +921,10 @@ struct TurnDigest {
     refusals: std::collections::BTreeMap<String, u32>,
     evaporated: std::collections::BTreeMap<String, u32>,
     out_of_supply: std::collections::BTreeMap<String, u32>,
+    shortage_reasons: std::collections::BTreeMap<String, u32>,
+    shortage_units: Vec<String>,
+    supply_water_lost: u32,
+    supply_strength_lost: u32,
     pasta: u32,
     eliminated: Vec<String>,
 }
@@ -901,8 +943,32 @@ impl TurnDigest {
             Evaporation { side, amount, .. } => {
                 *self.evaporated.entry(side.to_string()).or_default() += amount;
             }
-            Supply { side, status, .. } if status == "outOfSupply" => {
+            Supply {
+                side,
+                name,
+                status,
+                reason,
+                ..
+            } if status == "outOfSupply" => {
                 *self.out_of_supply.entry(side.to_string()).or_default() += 1;
+                if let Some(reason) = reason {
+                    *self
+                        .shortage_reasons
+                        .entry(reason.key().to_string())
+                        .or_default() += 1;
+                }
+                self.shortage_units.push(format!(
+                    "{name} ({})",
+                    reason.map(|r| r.key()).unwrap_or("unknown")
+                ));
+            }
+            SupplyCost {
+                water_lost,
+                strength_lost,
+                ..
+            } => {
+                self.supply_water_lost += water_lost;
+                self.supply_strength_lost += strength_lost;
             }
             Pasta { .. } => self.pasta += 1,
             Elimination { name, .. } => self.eliminated.push(name.clone()),
@@ -935,6 +1001,16 @@ impl TurnDigest {
         }
         if !self.out_of_supply.is_empty() {
             parts.push(tally("out of supply", &self.out_of_supply, "unit-reports"));
+            parts.push(tally("shortage reasons", &self.shortage_reasons, "reports"));
+            if !self.shortage_units.is_empty() {
+                parts.push(format!("shortages {}", self.shortage_units.join(", ")));
+            }
+        }
+        if self.supply_water_lost > 0 || self.supply_strength_lost > 0 {
+            parts.push(format!(
+                "supply cost water {} strength {}",
+                self.supply_water_lost, self.supply_strength_lost
+            ));
         }
         if self.pasta > 0 {
             parts.push(format!("pasta water {}", self.pasta));
@@ -1164,6 +1240,14 @@ pub fn outcome_text(winner: Option<Side>) -> String {
 /// nothing to explain, and it answers "nothing reusable happened" - so the
 /// refusal histogram travels with the outcome. The service still decides what,
 /// if anything, is worth keeping.
+/// Supply shortages and their cost, for the post-game outcome line.
+#[derive(Default)]
+pub struct SupplySummary {
+    pub shortages: Vec<(String, u32)>,
+    pub water_lost: u32,
+    pub strength_lost: u32,
+}
+
 pub fn outcome_summary(
     winner: Option<Side>,
     turns: u32,
@@ -1171,6 +1255,7 @@ pub fn outcome_summary(
     accepted: usize,
     refused: &[(String, u32)],
     by_type: &[(String, u32)],
+    supply: &SupplySummary,
 ) -> String {
     let mut line = format!(
         "{} after {turns} turns. {submissions} submissions, {accepted} orders accepted, {} refused.",
@@ -1190,6 +1275,20 @@ pub fn outcome_summary(
             .map(|(kind, n)| format!("{kind} {n}"))
             .collect();
         line.push_str(&format!(" Orders submitted: {}.", kinds.join(", ")));
+    }
+    if !supply.shortages.is_empty() {
+        let reasons: Vec<String> = supply
+            .shortages
+            .iter()
+            .map(|(reason, n)| format!("{reason} {n}"))
+            .collect();
+        line.push_str(&format!(" Supply shortages: {}.", reasons.join(", ")));
+    }
+    if supply.water_lost > 0 || supply.strength_lost > 0 {
+        line.push_str(&format!(
+            " Supply cost: {} water, {} strength.",
+            supply.water_lost, supply.strength_lost
+        ));
     }
     line
 }
@@ -1394,5 +1493,76 @@ pub async fn post_league(memory_url: Option<&str>, record: &crate::GameRecord) {
         if !response.status().is_success() {
             eprintln!("[league] post failed: {}", response.status());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cna_engine::SupplyShortageReason;
+
+    #[test]
+    fn turn_digest_keeps_shortage_reasons_units_and_costs() {
+        let mut digest = TurnDigest::default();
+        digest.observe(&Event::Supply {
+            turn: 3,
+            side: Side::Allied,
+            unit: 7,
+            name: "7th Armoured".to_string(),
+            status: "outOfSupply".to_string(),
+            reason: Some(SupplyShortageReason::NoOrder),
+            demand: 5,
+        });
+        digest.observe(&Event::SupplyCost {
+            turn: 3,
+            side: Side::Allied,
+            unit: 7,
+            name: "7th Armoured".to_string(),
+            water_lost: 1,
+            strength_lost: 1,
+        });
+        let line = digest.render(3);
+        assert!(line.contains("shortage reasons 1 (noOrder 1)"), "{line}");
+        assert!(line.contains("shortages 7th Armoured (noOrder)"), "{line}");
+        assert!(line.contains("supply cost water 1 strength 1"), "{line}");
+    }
+
+    #[test]
+    fn outcome_summary_includes_shortages_and_their_cost() {
+        let line = outcome_summary(
+            Some(Side::Axis),
+            12,
+            10,
+            8,
+            &[("OutOfFuel".to_string(), 1)],
+            &[("move".to_string(), 4)],
+            &SupplySummary {
+                shortages: vec![("noOrder".to_string(), 2), ("noStock".to_string(), 1)],
+                water_lost: 3,
+                strength_lost: 2,
+            },
+        );
+        assert!(
+            line.contains("Supply shortages: noOrder 2, noStock 1."),
+            "{line}"
+        );
+        assert!(line.contains("Supply cost: 3 water, 2 strength."), "{line}");
+    }
+
+    #[test]
+    fn supply_events_render_their_reason_and_demand() {
+        let event = Event::Supply {
+            turn: 2,
+            side: Side::Axis,
+            unit: 4,
+            name: "Ariete".to_string(),
+            status: "outOfSupply".to_string(),
+            reason: Some(SupplyShortageReason::NoTrucks),
+            demand: 4,
+        };
+        let row = render_event(&event).expect("rendered");
+        assert!(row.text.contains("Ariete"), "{}", row.text);
+        assert!(row.text.contains("no trucks"), "{}", row.text);
+        assert!(row.text.contains("needed 4 supply points"), "{}", row.text);
     }
 }

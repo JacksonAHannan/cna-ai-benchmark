@@ -1,0 +1,153 @@
+//! In 5v5 play the CinC owns the side's supply order. Other roles must not
+//! replace it with their own slice of the order, and the CinC's list must feed
+//! the whole side.
+
+use async_trait::async_trait;
+use cna_engine::{default_scenario, Action, ActionError, Event, GameState, Observation, Role, SupplyShortageReason};
+use cna_models::mock::MockAgent;
+use cna_models::{run_streaming_team, Agent, ModelError};
+use std::sync::Arc;
+
+fn mock_team() -> [Arc<dyn Agent>; 5] {
+    std::array::from_fn(|i| Arc::new(MockAgent::new(format!("mock-{i}"))) as Arc<dyn Agent>)
+}
+
+#[tokio::test]
+async fn team_roles_do_not_overwrite_the_cinc_supply_order() {
+    let mut scenario = default_scenario();
+    scenario.turn_horizon = 3;
+    let state = GameState::new(scenario, 7);
+    let result = run_streaming_team(state, mock_team(), mock_team(), |_ev, _st| {}, |_d| {}).await;
+
+    let supply_orders: Vec<Option<Role>> = result
+        .decisions
+        .iter()
+        .flat_map(|decision| {
+            decision
+                .accepted
+                .iter()
+                .filter(|action| matches!(action, Action::SupplyOrder { .. }))
+                .map(move |_| decision.role)
+        })
+        .collect();
+    assert!(
+        !supply_orders.is_empty(),
+        "the CinC should issue a supply order"
+    );
+    assert!(
+        supply_orders
+            .iter()
+            .all(|role| *role == Some(Role::CinC)),
+        "only the CinC may set a supply order: {supply_orders:?}"
+    );
+
+    let refused_orders = result
+        .decisions
+        .iter()
+        .flat_map(|decision| decision.rejected.iter())
+        .filter(|rejected| rejected.code.as_deref() == Some("NotControlled"))
+        .count();
+    assert_eq!(
+        refused_orders, 0,
+        "other roles should leave the supply order alone"
+    );
+
+    let moves = result
+        .decisions
+        .iter()
+        .flat_map(|decision| decision.accepted.iter())
+        .filter(|action| matches!(action, Action::Move { .. }))
+        .count();
+    assert!(
+        moves > supply_orders.len(),
+        "supply orders must not crowd out the team's moves ({moves} moves, {} supply orders)",
+        supply_orders.len()
+    );
+
+    let no_order: Vec<_> = result
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Supply {
+                side,
+                name,
+                reason: Some(SupplyShortageReason::NoOrder),
+                ..
+            } => Some((*side, name.clone())),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        no_order.is_empty(),
+        "the CinC lists every live unit, so nobody should go short for lack of an order: {no_order:?}"
+    );
+}
+
+struct Fixed {
+    name: String,
+    plan: Vec<Action>,
+}
+
+#[async_trait]
+impl Agent for Fixed {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    async fn act(
+        &self,
+        _obs: &Observation,
+        _feedback: Option<&ActionError>,
+    ) -> Result<Vec<Action>, ModelError> {
+        Ok(self.plan.clone())
+    }
+
+    async fn chat(&self, _system: &str, _user: &str) -> Result<String, ModelError> {
+        Ok(String::new())
+    }
+}
+
+fn fixed(name: &str, plan: Vec<Action>) -> Arc<dyn Agent> {
+    Arc::new(Fixed {
+        name: name.to_string(),
+        plan,
+    })
+}
+
+#[tokio::test]
+async fn non_cinc_roles_are_refused_the_supply_order() {
+    let mut scenario = default_scenario();
+    scenario.turn_horizon = 1;
+    let state = GameState::new(scenario, 3);
+    let allied = [
+        fixed("cinc", vec![Action::Pass]),
+        fixed(
+            "logistics",
+            vec![Action::SupplyOrder { units: vec![] }, Action::EndTurn],
+        ),
+        fixed("air", vec![Action::Pass]),
+        fixed("front", vec![Action::Pass]),
+        fixed("rear", vec![Action::Pass]),
+    ];
+    let axis: [Arc<dyn Agent>; 5] = std::array::from_fn(|_| fixed("axis", vec![Action::EndTurn]));
+    let result = run_streaming_team(state, allied, axis, |_ev, _st| {}, |_d| {}).await;
+    let refused = result
+        .decisions
+        .iter()
+        .filter(|decision| decision.role == Some(Role::Logistics))
+        .flat_map(|decision| decision.rejected.iter())
+        .find(|rejected| rejected.code.as_deref() == Some("NotControlled"))
+        .expect("Logistics supplyOrder should be refused");
+    assert!(
+        refused.error.contains("CinC"),
+        "refusal should name the CinC: {}",
+        refused.error
+    );
+    assert!(
+        !result
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::SupplyOrder { .. })),
+        "a refused order must not change the standing order"
+    );
+}

@@ -155,3 +155,12 @@ fn a_plan_is_a_standing_intent_with_a_hex_goal() {
     let plan = parse_plan(r#"[{"type":"plan","unit":3,"to":[33,89]}]"#).expect("plan via to");
     assert!(matches!(&plan[0], Action::SetPlan { goal, .. } if goal.q == 33 && goal.r == 89));
 }
+
+#[test]
+fn a_supply_order_parses_with_units_or_a_single_unit_alias() {
+    let plan = parse_plan(r#"[{"type":"supplyOrder","units":[3,1,2]},{"type":"endTurn"}]"#)
+        .expect("supply order");
+    assert!(matches!(&plan[0], Action::SupplyOrder { units } if units == &vec![3, 1, 2]));
+    let plan = parse_plan(r#"[{"type":"supply_order","unit":7}]"#).expect("supply order alias");
+    assert!(matches!(&plan[0], Action::SupplyOrder { units } if units == &vec![7]));
+}

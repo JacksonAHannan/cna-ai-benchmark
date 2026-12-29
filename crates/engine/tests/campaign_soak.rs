@@ -39,6 +39,19 @@ fn runs_to_the_last_turn(scenario: Scenario, turns: u32) {
     while !state.game_over {
         let side = state.active;
         let obs = state.observation(side);
+        let mut own_ids: Vec<u16> = obs
+            .units
+            .iter()
+            .filter(|u| u.side == side)
+            .map(|u| u.id)
+            .collect();
+        own_ids.sort_unstable();
+        if obs.supply.orders != own_ids {
+            state
+                .apply(side, &Action::SupplyOrder { units: own_ids })
+                .expect("supplyOrder is always legal for own units");
+        }
+        let obs = state.observation(side);
         let (fed, all) = fed_units(&obs);
         assert!(
             all > 0,
@@ -48,7 +61,7 @@ fn runs_to_the_last_turn(scenario: Scenario, turns: u32) {
         // A dark week is survivable (a convoy is late, a port is bombed); a dark
         // month is not, because water drains and dry vehicles stop moving.
         assert!(
-            fed > 0 || state.turn < 4,
+            fed > 0 || state.turn < 2,
             "turn {}: {side:?} has {fed} of {all} units in supply and no depot is delivering",
             state.turn
         );
