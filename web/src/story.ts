@@ -162,6 +162,7 @@ export interface BroadcastUnit {
   name: string;
   side: Side;
   strength: number;
+  maxStrength?: number;
   kind: string;
   hex: Hex | null;
   supply: string;
@@ -176,6 +177,7 @@ function openUnits(scene: Scene | null | undefined): Map<number, BroadcastUnit> 
       name: unit.name,
       side: unit.side,
       strength: unit.strength,
+      maxStrength: unit.max_strength ?? unit.strength,
       kind: unit.kind,
       hex: unit.hex ?? null,
       supply: 'InSupply',
@@ -212,17 +214,28 @@ export function applyEvent(
     }
     case 'reinforcement': {
       if (event.unit == null || !event.hex) return null;
+      const strength = event.strength ?? 1;
       const unit: BroadcastUnit = {
         id: event.unit,
         name: event.name ?? '?',
         side: event.side ?? 'Allied',
-        strength: event.strength ?? 1,
+        strength,
+        maxStrength: event.max_strength || strength,
         kind: event.kind ?? 'Infantry',
         hex: event.hex,
         supply: 'InSupply',
       };
       units.set(unit.id, unit);
       return { unit, hex: event.hex };
+    }
+    case 'detached': {
+      const parent = units.get(event.parent!);
+      if (!parent) return null;
+      parent.strength = Math.max(0, parent.strength - (event.strength ?? 0));
+      if (event.max_strength) {
+        parent.maxStrength = Math.max(0, (parent.maxStrength ?? parent.strength) - event.max_strength);
+      }
+      return { unit: parent };
     }
     case 'attack':
     case 'airCombat': {

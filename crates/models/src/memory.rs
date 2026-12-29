@@ -782,6 +782,7 @@ fn entities_of(event: &Event) -> Vec<String> {
         Event::Bomb { squadron, target, .. } => out.extend([unit(*squadron), hex(*target)]),
         Event::AirSupport { squadron, target, .. } => out.extend([unit(*squadron), hex(*target)]),
         Event::Reinforcement { unit: u, hex: h, .. } => out.extend([unit(*u), hex(*h)]),
+        Event::Detached { parent, child, .. } => out.extend([unit(*parent), unit(*child)]),
         Event::IllegalAction { action, .. } => match action {
             Action::Move { unit: u, path } => {
                 out.push(unit(*u));
@@ -927,6 +928,7 @@ fn event_belongs_to(event: &Event, side: Side, state: &GameState) -> bool {
         | Event::Withdrawal { side: s, .. }
         | Event::Reinforcement { side: s, .. }
         | Event::IllegalAction { side: s, .. } => *s == side,
+        Event::Detached { parent, .. } => owned_by(*parent, side, state),
         Event::Move { unit, .. } | Event::Retreat { unit, .. } | Event::Pasta { unit, .. } => {
             owned_by(*unit, side, state)
         }

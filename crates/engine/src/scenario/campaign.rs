@@ -587,6 +587,7 @@ pub fn graziani_scenario() -> Scenario {
         trucks,
         rules,
     }
+    .rated()
 }
 
 /// §64.73's table, and the marks that show it on the map.
@@ -632,6 +633,7 @@ fn campaign_rules(theatre: &mut Theatre, first: u32, last: u32) -> CampaignRules
         open_theatre: true,
         base: Some(theatre.hex(TRIPOLI_BASE)),
         withdrawals: withdrawals(first, last),
+        ob_splits: Vec::new(),
     }
 }
 
@@ -652,6 +654,7 @@ pub fn campaign_scenario() -> Scenario {
         trucks,
         rules,
     }
+    .rated()
 }
 
 /// §64's shorter campaign: from Rommel's arrival (GT26) to GT111, on §61's
@@ -663,7 +666,16 @@ pub fn campaign_rommel_scenario() -> Scenario {
         reinforcements: refitting,
         trucks,
     } = desert_fox_base(Theatre::opened());
-    let rules = campaign_rules(&mut theatre, 26, 111);
+    let mut rules = campaign_rules(&mut theatre, 26, 111);
+    // The Flying Column arrives at GT95 in the same OB row as the motor company
+    // deployed in §61; the company leaves before the column lands so the row is
+    // never held twice.
+    rules.withdrawals.push(Withdrawal {
+        turn: 95 - 26 + 1,
+        side: Side::Allied,
+        name: "1st Free French Motor Coy".to_string(),
+    });
+    rules.withdrawals.sort_by_key(|w| w.turn);
     let (row, col) = theatre.delta_entry().to_offset();
     let mut reinforcements: Vec<(u32, UnitSpec)> = refitting
         .into_iter()
@@ -682,6 +694,7 @@ pub fn campaign_rommel_scenario() -> Scenario {
         trucks,
         rules,
     }
+    .rated()
 }
 
 /// §63.91 The Last Chance: one week, GT102, to break through to Alexandria.
@@ -708,6 +721,7 @@ pub fn last_chance_scenario() -> Scenario {
         trucks,
         rules,
     }
+    .rated()
 }
 
 /// §63.92 The Long Retreat: GT102 to GT111. The Axis cannot win the battle, only
@@ -757,4 +771,5 @@ pub fn long_retreat_scenario() -> Scenario {
         trucks,
         rules,
     }
+    .rated()
 }

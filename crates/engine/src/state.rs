@@ -197,7 +197,7 @@ impl GameState {
         let mut next_id: UnitId = 1;
         for spec in &scenario.units {
             let hex = Hex::from_offset(spec.row, spec.col);
-            let unit = Unit::new(
+            let unit = Unit::rated(
                 next_id,
                 &spec.name,
                 spec.side,
@@ -206,6 +206,9 @@ impl GameState {
                 spec.strength,
                 spec.organization,
                 spec.morale,
+                spec.aa,
+                spec.raw_off,
+                spec.raw_def,
                 hex,
             );
             units.insert(next_id, unit);
@@ -394,7 +397,72 @@ impl GameState {
             let hex = self.arrival_hex(Hex::from_offset(spec.row, spec.col));
             let id = self.next_unit_id;
             self.next_unit_id += 1;
-            let unit = Unit::new(
+            let splits: Vec<crate::campaign::ObSplit> = self
+                .rules
+                .ob_splits
+                .iter()
+                .filter(|s| {
+                    s.turn == self.turn && s.side == spec.side && s.child == spec.name
+                })
+                .cloned()
+                .collect();
+            let mut overlap_max: u32 = 0;
+            let mut overlap_current: u32 = 0;
+            let mut detached = Vec::new();
+            let mut eliminated_parents = Vec::new();
+            for split in splits {
+                let Some((parent_id, parent)) = self.units.iter_mut().find(|(_, u)| {
+                    !u.eliminated() && u.side == split.side && u.name == split.parent
+                }) else {
+                    continue;
+                };
+                let parent_id = *parent_id;
+                let removed_max = u32::from(split.strength).min(u32::from(parent.max_strength));
+                let moved = if parent.max_strength > 0 {
+                    let scaled = (u32::from(parent.strength) * removed_max
+                        + u32::from(parent.max_strength) / 2)
+                        / u32::from(parent.max_strength);
+                    scaled.min(u32::from(parent.strength))
+                } else {
+                    0
+                };
+                parent.max_strength -= removed_max as u8;
+                parent.strength -= moved as u8;
+                parent.raw_off = parent.raw_off.saturating_sub(split.raw_off);
+                parent.raw_def = parent.raw_def.saturating_sub(split.raw_def);
+                parent.aa = parent.aa.saturating_sub(split.aa);
+                overlap_max += removed_max;
+                overlap_current += moved;
+                detached.push((
+                    parent_id,
+                    parent.name.clone(),
+                    moved as u8,
+                    removed_max as u8,
+                ));
+                if parent.strength == 0 && !eliminated_parents.contains(&parent_id) {
+                    eliminated_parents.push(parent_id);
+                }
+            }
+            for (parent_id, parent_name, strength, max_strength) in detached {
+                self.log.push(Event::Detached {
+                    turn: self.turn,
+                    parent: parent_id,
+                    parent_name,
+                    child: id,
+                    child_name: spec.name.clone(),
+                    strength,
+                    max_strength,
+                });
+            }
+            for parent_id in eliminated_parents {
+                self.eliminate_unit(parent_id, "OB split");
+            }
+            let child_strength = {
+                let full = u32::from(spec.strength);
+                let detached_full = overlap_max.min(full);
+                (full - detached_full + overlap_current).min(full) as u8
+            };
+            let mut unit = Unit::rated(
                 id,
                 &spec.name,
                 spec.side,
@@ -403,8 +471,12 @@ impl GameState {
                 spec.strength,
                 spec.organization,
                 spec.morale,
+                spec.aa,
+                spec.raw_off,
+                spec.raw_def,
                 hex,
             );
+            unit.strength = child_strength;
             self.log.push(Event::Reinforcement {
                 turn: self.turn,
                 unit: id,
@@ -412,6 +484,7 @@ impl GameState {
                 side: unit.side,
                 kind: unit.kind,
                 strength: unit.strength,
+                max_strength: unit.max_strength,
                 hex,
             });
             self.units.insert(id, unit);
@@ -1010,10 +1083,12 @@ impl GameState {
                 });
             }
 
-            // Out-of-supply attrition.
+            // Out-of-supply attrition: roughly one TOE per ten points of
+            // current strength (one per battalion-equivalent), rounded up.
             if was_out {
                 let before = unit.strength;
-                unit.strength = unit.strength.saturating_sub(1);
+                let loss = attrition_loss(unit.strength);
+                unit.strength = unit.strength.saturating_sub(loss);
                 strength_lost = before.saturating_sub(unit.strength) as u32;
                 if unit.strength == 0 {
                     self.eliminate_unit(id, "attrition (out of supply)");
@@ -1269,8 +1344,8 @@ impl GameState {
                 u.morale,
                 u.contact,
                 u.aa,
-                u.assault_off,
-                u.assault_def,
+                u.raw_off,
+                u.raw_def,
                 u.hex,
                 u.has_attacked,
             ));
@@ -1376,6 +1451,11 @@ impl GameState {
         }
         out
     }
+}
+
+/// Weekly out-of-supply loss: about one TOE per ten current strength points.
+fn attrition_loss(strength: u8) -> u8 {
+    ((u32::from(strength) + 9) / 10).max(1) as u8
 }
 
 #[cfg(test)]
@@ -2229,9 +2309,127 @@ mod tests {
     }
 
     #[test]
+    fn late_ob_split_reduces_the_parent_when_the_child_lands() {
+        let mut state = GameState::new(crate::Scenario::by_id("campaign").unwrap(), 7);
+        let (parent_id, before_max, before_strength) = {
+            let parent = state
+                .units
+                .values()
+                .find(|u| u.name == "6th Australian Division")
+                .expect("6th Australian Division");
+            (parent.id, parent.max_strength, parent.strength)
+        };
+        let child_strength = state
+            .reinforcements
+            .iter()
+            .find(|(t, s)| *t == 9 && s.name == "19th Australian Bde")
+            .map(|(_, s)| s.strength)
+            .expect("19th Australian Bde arrival");
+        let damaged = before_strength * 3 / 4;
+        state.units.get_mut(&parent_id).unwrap().strength = damaged;
+        state.turn = 9;
+        state.place_reinforcements();
+        let parent = state.units.get(&parent_id).unwrap();
+        let child = state
+            .units
+            .values()
+            .find(|u| u.name == "19th Australian Bde")
+            .expect("child arrived");
+        assert_eq!(parent.max_strength + child.max_strength, before_max);
+        assert_eq!(parent.max_strength + child_strength, before_max);
+        assert_eq!(parent.strength + child.strength, damaged, "split moves TOE, not creates it");
+        let expected_child = ((u32::from(damaged) * u32::from(child_strength)
+            + u32::from(before_max) / 2)
+            / u32::from(before_max)) as u8;
+        assert_eq!(child.strength, expected_child, "child inherits parent's loss ratio");
+        assert_eq!(child.max_strength, child_strength);
+        assert!(
+            state.log.iter().any(|e| matches!(
+                e,
+                Event::Detached { parent: p, child: c, strength, .. }
+                    if *p == parent_id && *c == child.id && *strength == expected_child
+            )),
+            "the parent reduction is logged for replay views"
+        );
+    }
+
+    #[test]
+    fn late_ob_split_eliminates_a_parent_left_at_zero() {
+        let mut state = GameState::new(crate::Scenario::by_id("campaign").unwrap(), 7);
+        let parent_id = state
+            .units
+            .values()
+            .find(|u| u.name == "6th Australian Division")
+            .expect("6th Australian Division")
+            .id;
+        state.units.get_mut(&parent_id).unwrap().strength = 0;
+        state.turn = 9;
+        state.place_reinforcements();
+        let parent = state.units.get(&parent_id).unwrap();
+        assert!(parent.eliminated(), "a parent left at zero is eliminated");
+        assert!(parent.hex.is_none());
+    }
+
+    #[test]
+    fn late_ob_split_rows_come_from_each_parent() {
+        let mut state = GameState::new(crate::Scenario::by_id("campaign").unwrap(), 7);
+        state.turn = 48;
+        state.place_reinforcements();
+        let splits: Vec<crate::campaign::ObSplit> = state
+            .rules
+            .ob_splits
+            .iter()
+            .filter(|s| s.turn == 49 && s.child == "200th Rifle Regt")
+            .cloned()
+            .collect();
+        assert_eq!(splits.len(), 2);
+        let before: Vec<(String, u8, u16, u16, u8)> = splits
+            .iter()
+            .map(|split| {
+                let parent = state
+                    .units
+                    .values()
+                    .find(|u| u.name == split.parent && !u.eliminated())
+                    .unwrap_or_else(|| panic!("missing parent {}", split.parent));
+                (
+                    split.parent.clone(),
+                    parent.max_strength,
+                    parent.raw_off,
+                    parent.raw_def,
+                    parent.aa,
+                )
+            })
+            .collect();
+        state.turn = 49;
+        state.place_reinforcements();
+        let child = state
+            .units
+            .values()
+            .find(|u| u.name == "200th Rifle Regt")
+            .expect("200th Rifle Regt arrived");
+        let total: u32 = splits.iter().map(|s| u32::from(s.strength)).sum();
+        assert_eq!(u32::from(child.max_strength), total);
+        for (split, (name, max, raw_off, raw_def, aa)) in splits.iter().zip(before) {
+            let parent = state.units.values().find(|u| u.name == name).unwrap();
+            assert_eq!(parent.max_strength, max - split.strength, "{name} max");
+            assert_eq!(parent.raw_off, raw_off - split.raw_off, "{name} raw_off");
+            assert_eq!(parent.raw_def, raw_def - split.raw_def, "{name} raw_def");
+            assert_eq!(parent.aa, aa - split.aa, "{name} aa");
+        }
+    }
+
+    #[test]
+    fn out_of_supply_attrition_scales_with_toe_strength() {
+        assert_eq!(attrition_loss(60), 6);
+        assert_eq!(attrition_loss(96), 10);
+        assert_eq!(attrition_loss(4), 1);
+        assert_eq!(attrition_loss(1), 1);
+    }
+
+    #[test]
     fn reinforcements_land_after_supply_and_must_then_be_ordered() {
         let mut state = GameState::new(crate::scenario::default_scenario(), 7);
-        state.turn = 3;
+        state.turn = 4;
         for side in [Side::Allied, Side::Axis] {
             let mut ids: Vec<UnitId> = state
                 .units
@@ -2246,19 +2444,19 @@ mod tests {
         let arrived = state
             .units
             .values()
-            .find(|u| u.name == "5th Light Division")
-            .expect("turn-3 reinforcement arrived");
+            .find(|u| u.name == "2nd Armoured Division")
+            .expect("turn-4 reinforcement arrived");
         let id = arrived.id;
         assert_eq!(arrived.supply, SupplyStatus::InSupply, "lands after supply");
         assert!(
-            !state.supply_orders[&Side::Axis].contains(&id),
+            !state.supply_orders[&Side::Allied].contains(&id),
             "arrival is not added to the standing order"
         );
 
-        state.turn = 4;
+        state.turn = 5;
         state.begin_week();
         assert_eq!(state.units[&id].supply, SupplyStatus::OutOfSupply);
-        assert!(state.supply_shortages[&Side::Axis]
+        assert!(state.supply_shortages[&Side::Allied]
             .iter()
             .any(|s| s.unit == id && s.reason == SupplyShortageReason::NoOrder));
     }

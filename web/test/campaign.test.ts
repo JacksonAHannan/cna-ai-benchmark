@@ -45,6 +45,26 @@ test('one frame per week, with the opening position first', () => {
   assert.deepEqual(c.losses, [{ week: 3, side: 'Allied', name: '7th Armoured' }]);
 });
 
+test('a detached sub-unit reduces parent strength and maximum strength', () => {
+  const detached: RecordFile = {
+    horizon: 10,
+    turns: 1,
+    winner: null,
+    decisions: [],
+    events: [
+      { type: 'detached', turn: 1, parent: 1, child: 3, strength: 2, max_strength: 3 },
+      { type: 'reinforcement', turn: 1, unit: 3, name: '19th Brigade', side: 'Axis', kind: 'Infantry', strength: 1, max_strength: 3, hex: { q: 0, r: 1 } },
+    ],
+  };
+  const c = buildCampaign(scene, detached);
+  const parent = c.frames[1].units.find((u) => u.id === 1)!;
+  const child = c.frames[1].units.find((u) => u.id === 3)!;
+  assert.equal(parent.strength, 2);
+  assert.equal(parent.maxStrength, 2);
+  assert.equal(child.strength, 1);
+  assert.equal(child.maxStrength, 3);
+});
+
 test('later frames do not change earlier ones', () => {
   const c = buildCampaign(scene, record);
   assert.deepEqual(c.frames[0].units[0].hex, { q: 0, r: 3 });

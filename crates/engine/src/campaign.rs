@@ -32,6 +32,23 @@ pub struct CampaignRules {
     /// Formations recalled from the theatre.
     #[serde(default)]
     pub withdrawals: Vec<Withdrawal>,
+    /// OB rows that split off an already-deployed parent when a sub-unit arrives.
+    #[serde(default)]
+    pub ob_splits: Vec<ObSplit>,
+}
+
+/// A late-arriving sub-unit whose OB rows are already inside an active parent.
+/// The parent counter is reduced by these ratings when the child lands.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ObSplit {
+    pub turn: u32,
+    pub side: Side,
+    pub parent: String,
+    pub child: String,
+    pub strength: u8,
+    pub aa: u8,
+    pub raw_off: u16,
+    pub raw_def: u16,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -804,6 +821,9 @@ mod tests {
             strength: 4,
             organization: Organization::Division,
             morale: 0,
+            aa: 0,
+            raw_off: 4,
+            raw_def: 8,
             row,
             col,
         };

@@ -19,9 +19,19 @@ pub struct UnitSpec {
     pub side: Side,
     pub nationality: Nationality,
     pub kind: UnitType,
+    /// TOE strength points; filled from the order of battle when a roster row is available.
     pub strength: u8,
     pub organization: Organization,
     pub morale: i8,
+    /// Flak points from the order of battle (0 for unresolved/air placeholders).
+    #[serde(default)]
+    pub aa: u8,
+    /// Raw close-assault points at full strength, attacking.
+    #[serde(default)]
+    pub raw_off: u16,
+    /// Raw close-assault points at full strength, defending.
+    #[serde(default)]
+    pub raw_def: u16,
     pub row: i16,
     pub col: i16,
 }
@@ -38,6 +48,22 @@ impl UnitSpec {
         row: i16,
         col: i16,
     ) -> Self {
+        // Published order-of-battle ratings replace the hand-entered strength,
+        // morale and type placeholders whenever the roster resolves the name.
+        let (strength, morale, aa, raw_off, raw_def) = match crate::ob::formation(name)
+        {
+            Some(r) => (r.strength, r.morale, r.aa, r.raw_off, r.raw_def),
+            None => {
+                let (off, def) = crate::unit::placeholder_assault(kind);
+                (
+                    strength,
+                    morale,
+                    crate::unit::placeholder_aa(kind),
+                    u16::from(strength) * u16::from(off),
+                    u16::from(strength) * u16::from(def),
+                )
+            }
+        };
         UnitSpec {
             name: name.to_string(),
             side,
@@ -46,6 +72,9 @@ impl UnitSpec {
             strength,
             organization,
             morale,
+            aa,
+            raw_off,
+            raw_def,
             row,
             col,
         }
@@ -128,7 +157,8 @@ pub fn default_scenario() -> Scenario {
 
     let units = vec![
         // Commonwealth Eighth Army (east, around Mersa Matruh / Alexandria).
-        // Morale is a placeholder (−3..+3) pending full OB transcription.
+        // Strength, morale and ratings come from the OB; the literals here are
+        // fallback placeholders for counters with no published roster row.
         UnitSpec::new("7th Armoured Division", allied, br, UnitType::Armor, 6, Organization::Division, 1, 3, 23),
         UnitSpec::new("4th Indian Division", allied, cw, UnitType::Infantry, 6, Organization::Division, 1, 3, 21),
         UnitSpec::new("6th Australian Division", allied, cw, UnitType::Infantry, 5, Organization::Division, 2, 3, 21),
@@ -149,7 +179,6 @@ pub fn default_scenario() -> Scenario {
     ];
 
     let reinforcements = vec![
-        (3, UnitSpec::new("5th Light Division", axis, ger, UnitType::Motorized, 4, Organization::Division, 1, 2, 3)),
         (4, UnitSpec::new("2nd Armoured Division", allied, br, UnitType::Armor, 4, Organization::Division, 1, 2, 25)),
         (5, UnitSpec::new("22nd Armoured Brigade", allied, br, UnitType::Armor, 3, Organization::Brigade, 1, 2, 25)),
         (6, UnitSpec::new("Ramcke Brigade", axis, ger, UnitType::Infantry, 3, Organization::Brigade, 1, 2, 3)),
@@ -167,6 +196,7 @@ pub fn default_scenario() -> Scenario {
         trucks: Vec::new(),
         rules: CampaignRules::default(),
     }
+    .rated()
 }
 
 /// Parse the transcribed map grids and resolve `?` cells to a placeholder:
@@ -340,6 +370,7 @@ pub fn compass_scenario() -> Scenario {
         trucks: Vec::new(),
         rules: CampaignRules::default(),
     }
+    .rated()
 }
 
 /// §60's ports and formations, before any scenario decides what they are for.
@@ -430,6 +461,13 @@ fn compass_base(mut theatre: Theatre) -> (Theatre, Vec<UnitSpec>) {
 }
 
 impl Scenario {
+    /// Resolve published OB ratings with the whole roster in view, so a row
+    /// belonging to a separately fielded sub-unit is not counted in its parent.
+    pub(crate) fn rated(mut self) -> Self {
+        crate::ob::apply_scenario(&mut self);
+        self
+    }
+
     /// Build the initial unit roster (ids 1..=N) without running any phases —
     /// used by the replay spectator to reconstruct unit positions from the log.
     pub fn initial_units(&self) -> Vec<crate::unit::Unit> {
@@ -438,7 +476,7 @@ impl Scenario {
             .enumerate()
             .map(|(i, spec)| {
                 let hex = crate::map::Hex::from_offset(spec.row, spec.col);
-                crate::unit::Unit::new(
+                crate::unit::Unit::rated(
                     (i + 1) as crate::unit::UnitId,
                     &spec.name,
                     spec.side,
@@ -447,6 +485,9 @@ impl Scenario {
                     spec.strength,
                     spec.organization,
                     spec.morale,
+                    spec.aa,
+                    spec.raw_off,
+                    spec.raw_def,
                     hex,
                 )
             })
@@ -467,12 +508,11 @@ impl Scenario {
 //     an order of its own.
 //   * pure headquarters counters are not modelled at all: the engine has no HQ
 //     unit, and a division's HQ slice is already inside its division.
-//   * strength follows `compass_scenario`'s convention — division 7-8, brigade
-//     4-5, independent battalion/regiment 2-3, company 1 — with the top of each
-//     band for armoured formations and the bottom for Italian infantry, whose
-//     counters were the weaker half of the Axis order of battle. Where the print
-//     says a formation has been reduced (Sabratha), its printed reduction wins.
-//   * morale is the same placeholder range (-2..+2) `compass_scenario` uses.
+//   * strength, morale, AA and close-assault ratings are aggregated from the
+//     published OB rows by `ob.rs`. The literals in the deployment tables are
+//     fallback placeholders for the counters with no usable published row (see
+//     `RULES-COVERAGE.md`). Where the print says a formation has been reduced
+//     (Sabratha), its printed reduction wins.
 
 /// The full transcription, plus the origin every printed `sheet cc rr` is
 /// measured from. All scenarios stand on the same map and convert a printed hex
@@ -729,6 +769,7 @@ pub fn desert_fox_scenario() -> Scenario {
         trucks,
         rules: CampaignRules::default(),
     }
+    .rated()
 }
 
 /// §61's ports, formations and lorries, shared with the campaign that opens on them.
@@ -992,6 +1033,7 @@ pub fn crusader_scenario() -> Scenario {
         trucks,
         rules: CampaignRules::default(),
     }
+    .rated()
 }
 
 /// Scenario Group Four, El Alamein (§63), played as "The Last Chance": the
@@ -1023,6 +1065,7 @@ pub fn el_alamein_scenario() -> Scenario {
         trucks,
         rules: CampaignRules::default(),
     }
+    .rated()
 }
 
 /// §63's ports, formations and lorries, shared by every scenario of the group.

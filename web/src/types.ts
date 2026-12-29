@@ -120,6 +120,11 @@ export interface Event {
   hex?: Hex;
   kind?: string;
   strength?: number;
+  max_strength?: number;
+  parent?: number;
+  parent_name?: string;
+  child?: number;
+  child_name?: string;
   intercepted?: boolean;
   supply_hit?: number;
   capacity_hit?: number;

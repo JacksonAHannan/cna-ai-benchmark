@@ -553,15 +553,19 @@ impl GameState {
         let a = self.units.get(&attacker).unwrap().clone();
         let t = self.units.get(&target).unwrap().clone();
 
-        // Combat strength = TOE points × close-assault rating (§4.46).
-        let mut a_str = a.strength as u32 * a.assault_off.max(1) as u32;
+        // Raw close-assault strength is the published raw total scaled by the
+        // surviving TOE (§4.46); actual strength is raw/10 rounded (§11.3).
+        let mut a_raw = a.current_raw_off();
         if a.supply == SupplyStatus::OutOfSupply {
-            a_str = (a_str / 2).max(1);
+            a_raw /= 2;
         }
-        let mut d_str = (t.strength as u32 * t.assault_def.max(1) as u32).max(1);
+        let mut d_raw = t.current_raw_def();
         if t.water == 0 {
-            d_str = (d_str / 2).max(1); // waterless defenders fight at half strength
+            d_raw /= 2; // waterless defenders fight at half strength
         }
+        // Actual close assault = round-half-up(raw / 10), or raw when both
+        // sides are below 10 raw (§3.5, §11.33).
+        let (a_str, d_str) = actual_strength(a_raw, d_raw);
 
         let terrain_shift = self
             .map
@@ -580,9 +584,9 @@ impl GameState {
         air_shift = air_shift.min(2);
         // §15.51 2:1 raw strength, §15.53 organization, §15.61–62 morale.
         let org_shift = org_shift(a.organization, t.organization);
-        let ratio_shift = if a.strength as u32 >= 2 * t.strength as u32 {
+        let ratio_shift = if a_raw >= 2 * d_raw {
             2
-        } else if t.strength as u32 >= 2 * a.strength as u32 {
+        } else if d_raw >= 2 * a_raw {
             -2
         } else {
             0
@@ -592,9 +596,11 @@ impl GameState {
 
         let result = combat_result(&mut self.rng, a_str, d_str, shift);
 
-        // Percentage casualties → step losses (attacker rounds up, defender down).
-        let a_losses = ((a_str * result.attacker_loss_pct as u32 + 99) / 100) as u8;
-        let d_losses = ((d_str * result.defender_loss_pct as u32) / 100) as u8;
+        // Apply the CRT percentage to TOE strength: attacker rounds up,
+        // defender down (§15.83). A zero close-assault rating still takes TOE
+        // losses by percentage instead of being immune.
+        let a_losses = toe_losses(a.strength, result.attacker_loss_pct, true);
+        let d_losses = toe_losses(t.strength, result.defender_loss_pct, false);
 
         self.apply_step_loss(attacker, a_losses);
         self.apply_step_loss(target, d_losses);
@@ -812,12 +818,13 @@ impl GameState {
             }
         }
 
-        // AA/flak (§46): flak points in the target hex fire at the squadron.
+        // AA/flak (§46): flak points in the target hex fire at the squadron,
+        // scaled by each counter's surviving TOE.
         let flak_points: u32 = self
             .units
             .values()
             .filter(|u| !u.eliminated() && u.side != side && u.hex == Some(target))
-            .map(|u| u.aa as u32)
+            .map(|u| u.current_aa())
             .sum();
         if flak_points > 0 {
             let (destroyed, aborted) = crate::charts::flak_result(flak_points, &mut self.rng);
@@ -955,6 +962,24 @@ fn combat_result(rng: &mut Rng, attacker: u32, defender: u32, shift: i32) -> Com
 /// Organizational column shift (§15.53): positive favors the attacker.
 /// Uses the published stacking-point comparison (§9.4): division 5, super
 /// brigade 3, standard brigade 2, battalion 1, company 0.
+fn actual_strength(attacker_raw: u32, defender_raw: u32) -> (u32, u32) {
+    if attacker_raw < 10 && defender_raw < 10 {
+        (attacker_raw, defender_raw)
+    } else {
+        ((attacker_raw + 5) / 10, (defender_raw + 5) / 10)
+    }
+}
+
+fn toe_losses(strength: u8, pct: u8, round_up: bool) -> u8 {
+    let product = u32::from(strength) * u32::from(pct);
+    let loss = if round_up {
+        (product + 99) / 100
+    } else {
+        product / 100
+    };
+    loss.min(u32::from(strength)) as u8
+}
+
 fn org_shift(attacker: Organization, defender: Organization) -> i32 {
     let ar = attacker.rank() as i32;
     let dr = defender.rank() as i32;
@@ -984,6 +1009,18 @@ fn org_shift(attacker: Organization, defender: Organization) -> i32 {
 mod tests {
     use super::*;
     use crate::default_scenario;
+
+    #[test]
+    fn close_assault_rounding_and_losses_match_published_scale() {
+        assert_eq!(actual_strength(125, 143), (13, 14));
+        assert_eq!(actual_strength(18, 24), (2, 2));
+        assert_eq!(actual_strength(4, 3), (4, 3));
+        assert_eq!(toe_losses(80, 50, false), 40);
+        // A defender with a zero close-assault rating still takes TOE losses.
+        assert_eq!(toe_losses(24, 50, false), 12);
+        assert_eq!(toe_losses(80, 5, true), 4);
+        assert_eq!(toe_losses(1, 5, false), 0);
+    }
 
     #[test]
     fn bomb_disrupts_enemy_depot() {
