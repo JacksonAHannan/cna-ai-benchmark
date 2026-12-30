@@ -625,6 +625,7 @@ fn action_type(action: &cna_engine::Action) -> String {
         cna_engine::Action::TruckOrder { .. } => "truckOrder",
         cna_engine::Action::BuildDump { .. } => "buildDump",
         cna_engine::Action::StockDump { .. } => "stockDump",
+        cna_engine::Action::ConvoyOrder { .. } => "convoyOrder",
         cna_engine::Action::Pass { .. } => "pass",
         cna_engine::Action::EndTurn { .. } => "endTurn",
     }
@@ -800,7 +801,10 @@ fn controlled_units(action: &Action) -> Vec<UnitId> {
         Action::BuildDump { unit } => vec![*unit],
         // Supply, truck and dump stock orders are side-level standing orders,
         // checked by role in the team loop (only the CinC may send them).
-        Action::SupplyOrder { .. } | Action::TruckOrder { .. } | Action::StockDump { .. } => {
+        Action::SupplyOrder { .. }
+        | Action::TruckOrder { .. }
+        | Action::StockDump { .. }
+        | Action::ConvoyOrder { .. } => {
             vec![]
         }
         Action::Pass | Action::EndTurn => vec![],
@@ -877,6 +881,7 @@ pub async fn run_streaming_team(
                         Action::SupplyOrder { .. }
                             | Action::TruckOrder { .. }
                             | Action::StockDump { .. }
+                            | Action::ConvoyOrder { .. }
                     ) {
                         role.sets_supply_order()
                     } else {
@@ -900,6 +905,8 @@ pub async fn run_streaming_team(
                             "only the CinC may set the truck order".to_string()
                         } else if matches!(action, Action::StockDump { .. }) {
                             "only the CinC may stock a dump".to_string()
+                        } else if matches!(action, Action::ConvoyOrder { .. }) {
+                            "only the CinC may order convoys".to_string()
                         } else {
                             format!("not {role:?}'s to command")
                         };

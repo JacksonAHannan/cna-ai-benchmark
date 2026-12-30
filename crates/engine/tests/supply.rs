@@ -390,6 +390,7 @@ fn build_and_stock_a_forward_dump_then_lose_it_when_overrun() {
                 from: depot,
                 to: dump_hex,
                 points: 12,
+                fuel: false,
             },
         )
         .expect("stock moves from an owned depot into the dump");
@@ -550,6 +551,7 @@ fn forward_dump_actions_validate_targets_and_stock() {
                 from: depot,
                 to: dump_hex,
                 points: 0,
+                fuel: false,
             },
         )
         .unwrap_err();
@@ -561,6 +563,7 @@ fn forward_dump_actions_validate_targets_and_stock() {
                 from: depot,
                 to: depot,
                 points: 5,
+                fuel: false,
             },
         )
         .unwrap_err();
@@ -573,6 +576,7 @@ fn forward_dump_actions_validate_targets_and_stock() {
                 from: depot,
                 to: other_depot,
                 points: 5,
+                fuel: false,
             },
         )
         .unwrap_err();
@@ -597,6 +601,7 @@ fn forward_dump_actions_validate_targets_and_stock() {
                     from: far_depot.hex,
                     to: dump_hex,
                     points: 1,
+                    fuel: false,
                 },
             )
             .unwrap_err();
@@ -619,6 +624,7 @@ fn forward_dump_actions_validate_targets_and_stock() {
                     from: huge.hex,
                     to: dump_hex,
                     points: dump_capacity + 1,
+                    fuel: false,
                 },
             )
             .unwrap_err();
@@ -639,6 +645,7 @@ fn forward_dump_actions_validate_targets_and_stock() {
                 from: source,
                 to: dump_hex,
                 points: 12,
+                fuel: false,
             },
         )
         .unwrap();
@@ -660,4 +667,31 @@ fn forward_dump_actions_validate_targets_and_stock() {
         .expect("dump survives replenishment");
     assert!(dump.stock < 12, "the unit drew supply from the dump");
     assert_eq!(state.units[&builder].supply, SupplyStatus::InSupply);
+}
+
+#[test]
+fn the_axis_fuel_share_is_an_axis_only_standing_order() {
+    let mut state = GameState::new(compass_scenario(), 3);
+    let order = Action::ConvoyOrder { fuel_percent: 70 };
+    state.active = Side::Allied;
+    assert!(state.apply(Side::Allied, &order).is_err());
+    state.active = Side::Axis;
+    assert!(state
+        .apply(Side::Axis, &Action::ConvoyOrder { fuel_percent: 101 })
+        .is_err());
+    state.apply(Side::Axis, &order).expect("a legal fuel share");
+    assert_eq!(
+        state.observation(Side::Axis).supply.convoy_fuel_percent,
+        Some(70)
+    );
+    assert_eq!(state.observation(Side::Allied).supply.convoy_fuel_percent, None);
+}
+
+#[test]
+fn depots_hold_fuel_apart_from_other_supplies() {
+    let state = GameState::new(compass_scenario(), 3);
+    for side in [Side::Allied, Side::Axis] {
+        let depots = state.observation(side).supply.depots;
+        assert!(depots.iter().any(|d| d.fuel > 0), "{side:?} has no fuel");
+    }
 }

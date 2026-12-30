@@ -230,6 +230,7 @@ fn decide(obs: &Observation, failed: &HashSet<(UnitId, Hex)>) -> Action {
                         from: source.hex,
                         to: dump.hex,
                         points,
+                        fuel: false,
                     };
                 }
             }

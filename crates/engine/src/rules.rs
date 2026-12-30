@@ -62,9 +62,19 @@ impl GameState {
             Action::SupplyOrder { units } => self.resolve_supply_order(side, &units),
             Action::TruckOrder { assignments } => self.resolve_truck_order(side, &assignments),
             Action::BuildDump { unit } => self.resolve_build_dump(side, unit),
-            Action::StockDump { from, to, points } => {
-                self.resolve_stock_dump(side, from, to, points)
+            Action::ConvoyOrder { fuel_percent } => {
+                self.fuel_percent = fuel_percent;
+                self.log.push(Event::ConvoyOrder {
+                    turn: self.turn,
+                    fuel_percent,
+                });
             }
+            Action::StockDump {
+                from,
+                to,
+                points,
+                fuel,
+            } => self.resolve_stock_dump(side, from, to, points, fuel),
             Action::Pass => {}
             Action::EndTurn => self.end_side_turn(),
         }
@@ -88,9 +98,21 @@ impl GameState {
             Action::SupplyOrder { units } => self.validate_supply_order(side, units),
             Action::TruckOrder { assignments } => self.validate_truck_order(side, assignments),
             Action::BuildDump { unit } => self.validate_build_dump(side, *unit),
-            Action::StockDump { from, to, points } => {
-                self.validate_stock_dump(side, *from, *to, *points)
+            Action::ConvoyOrder { fuel_percent } => {
+                if side != Side::Axis || *fuel_percent > 100 {
+                    return Err(ActionError::new(
+                        ActionErrorKind::InvalidAssignment,
+                        "only the Axis orders convoys, with a fuel share of 0-100 percent",
+                    ));
+                }
+                Ok(())
             }
+            Action::StockDump {
+                from,
+                to,
+                points,
+                fuel,
+            } => self.validate_stock_dump(side, *from, *to, *points, *fuel),
             Action::Pass | Action::EndTurn => Ok(()),
         }
     }
@@ -189,14 +211,6 @@ impl GameState {
                     }
                     if unit.eliminated() {
                         continue;
-                    }
-                    if assignment.points > 1 {
-                        return Err(ActionError::new(
-                            ActionErrorKind::InvalidAssignment,
-                            format!(
-                                "unit {unit_id} can use at most one truck point a week; assign extra points to a depot route"
-                            ),
-                        ));
                     }
                 }
                 (None, Some(route)) => {
@@ -333,6 +347,7 @@ impl GameState {
         let capacity = Self::forward_dump_capacity(terrain);
         self.forward_dumps.insert(hex, ForwardDump { side, capacity });
         self.depot_stock.insert(hex, 0);
+        self.fuel_stock.insert(hex, 0);
         self.log.push(Event::DumpBuilt {
             turn: self.turn,
             side,
@@ -349,6 +364,7 @@ impl GameState {
         from: Hex,
         to: Hex,
         points: u32,
+        fuel: bool,
     ) -> Result<(), ActionError> {
         if points == 0 {
             return Err(ActionError::new(
@@ -382,7 +398,12 @@ impl GameState {
                 format!("hex({},{}) is not a forward dump", to.q, to.r),
             ));
         }
-        let stock = self.depot_stock.get(&from).copied().unwrap_or(0);
+        let held = if fuel {
+            &self.fuel_stock
+        } else {
+            &self.depot_stock
+        };
+        let stock = held.get(&from).copied().unwrap_or(0);
         if stock < points {
             return Err(ActionError::new(
                 ActionErrorKind::InvalidDump,
@@ -392,8 +413,12 @@ impl GameState {
                 ),
             ));
         }
-        let current = self.depot_stock.get(&to).copied().unwrap_or(0);
-        let limit = self.depot_limit(to);
+        let current = held.get(&to).copied().unwrap_or(0);
+        let limit = if fuel {
+            self.fuel_limit(to)
+        } else {
+            self.depot_limit(to)
+        };
         if current.saturating_add(points) > limit {
             return Err(ActionError::new(
                 ActionErrorKind::InvalidDump,
@@ -415,27 +440,25 @@ impl GameState {
         Ok(())
     }
 
-    fn resolve_stock_dump(&mut self, side: Side, from: Hex, to: Hex, points: u32) {
-        let from_after = self
-            .depot_stock
-            .get(&from)
-            .copied()
-            .unwrap_or(0)
-            .saturating_sub(points);
-        let to_after = self
-            .depot_stock
-            .get(&to)
-            .copied()
-            .unwrap_or(0)
-            .saturating_add(points);
-        self.depot_stock.insert(from, from_after);
-        self.depot_stock.insert(to, to_after);
+    fn resolve_stock_dump(&mut self, side: Side, from: Hex, to: Hex, points: u32, fuel: bool) {
+        let held = if fuel {
+            &mut self.fuel_stock
+        } else {
+            &mut self.depot_stock
+        };
+        let from_after = held.get(&from).copied().unwrap_or(0).saturating_sub(points);
+        let to_after = held.get(&to).copied().unwrap_or(0).saturating_add(points);
+        held.insert(from, from_after);
+        held.insert(to, to_after);
         if self.is_forward_dump(from) {
+            let general = self.depot_stock.get(&from).copied().unwrap_or(0);
+            let fuel_stock = self.fuel_stock.get(&from).copied().unwrap_or(0);
             self.log.push(Event::DumpStock {
                 turn: self.turn,
                 side,
                 hex: from,
-                stock: from_after,
+                stock: general,
+                fuel_stock,
             });
         }
         self.log.push(Event::DumpStocked {
@@ -443,6 +466,7 @@ impl GameState {
             side,
             from,
             to,
+            fuel,
             amount: points,
             stock: to_after,
         });
@@ -562,8 +586,8 @@ impl GameState {
                 format!("needs {cp} CP, has {}", unit.movement),
             ));
         }
-        let fuel_need = (cp + 4) / 5;
-        if unit.kind.is_mobile() && (unit.fuel as u32) < fuel_need {
+        let fuel_need = unit.fuel_for(cp);
+        if unit.kind.is_mobile() && unit.fuel < fuel_need {
             return Err(ActionError::new(
                 ActionErrorKind::OutOfFuel,
                 format!("needs {fuel_need} fuel, has {}", unit.fuel),
@@ -595,9 +619,8 @@ impl GameState {
         }
         let from = path[0];
         let to = *path.last().unwrap();
-        let fuel_spent = ((cp + 4) / 5) as u8;
-
         let unit = self.units.get_mut(&unit_id).unwrap();
+        let fuel_spent = unit.fuel_for(cp);
         unit.movement = unit.movement.saturating_sub(cp as u8);
         if unit.kind.is_mobile() {
             unit.fuel = unit.fuel.saturating_sub(fuel_spent);
@@ -847,6 +870,7 @@ impl GameState {
         let strength = {
             let u = self.units.get_mut(&id).unwrap();
             u.strength = u.strength.saturating_sub(n);
+            u.sync_fuel();
             u.strength
         };
         if strength == 0 {

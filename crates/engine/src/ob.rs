@@ -37,6 +37,7 @@ const ROSTERS: [&str; 2] = [
     include_str!("../../../docs/data/ob-sample2.md"),
 ];
 const ALIASES: &str = include_str!("../data/ob-aliases.tsv");
+const FUEL_RATES: &str = include_str!("../data/fuel-rates.tsv");
 
 /// Ratings carried by an engine counter, at its full strength.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +49,9 @@ pub struct Rating {
     pub raw_off: u16,
     /// Raw close-assault points, defending: sum(TOE × published Assault def).
     pub raw_def: u16,
+    /// §49.13: Fuel Points burned per 5 CP by the whole counter at full
+    /// strength — sum(TOE × weapon fuel rate).
+    pub fuel_rate: u16,
 }
 
 #[derive(Clone, Debug)]
@@ -60,6 +64,7 @@ struct Row {
     raw_off: u32,
     raw_def: u32,
     aa: u32,
+    fuel_rate: u32,
     morale: Option<i32>,
 }
 
@@ -340,6 +345,7 @@ fn simulate(
                                     aa: contribution.aa,
                                     raw_off: contribution.raw_off,
                                     raw_def: contribution.raw_def,
+                                    fuel_rate: contribution.fuel_rate,
                                 });
                             }
                         }
@@ -391,6 +397,7 @@ fn apply_rating(spec: &mut crate::scenario::UnitSpec, r: Rating) {
     spec.aa = r.aa;
     spec.raw_off = r.raw_off;
     spec.raw_def = r.raw_def;
+    spec.fuel_rate = r.fuel_rate;
 }
 
 fn estimate_fallback(
@@ -418,6 +425,7 @@ fn mean_rating(rows: &[Rating]) -> Option<Rating> {
     let sum_strength: i64 = rows.iter().map(|r| i64::from(r.strength)).sum();
     let sum_morale: i64 = rows.iter().map(|r| i64::from(r.morale)).sum();
     let sum_aa: i64 = rows.iter().map(|r| i64::from(r.aa)).sum();
+    let sum_fuel: i64 = rows.iter().map(|r| i64::from(r.fuel_rate)).sum();
     let sum_off: i64 = rows.iter().map(|r| i64::from(r.raw_off)).sum();
     let sum_def: i64 = rows.iter().map(|r| i64::from(r.raw_def)).sum();
     Some(Rating {
@@ -426,6 +434,7 @@ fn mean_rating(rows: &[Rating]) -> Option<Rating> {
         aa: round_div(sum_aa, n).clamp(0, i64::from(u8::MAX)) as u8,
         raw_off: round_div(sum_off, n).clamp(0, i64::from(u16::MAX)) as u16,
         raw_def: round_div(sum_def, n).clamp(0, i64::from(u16::MAX)) as u16,
+        fuel_rate: round_div(sum_fuel, n).clamp(0, i64::from(u16::MAX)) as u16,
     })
 }
 
@@ -549,6 +558,12 @@ fn make_row(group: &str, header: &[String], cells: &[String]) -> Option<Row> {
     let def_vec = numbers(get("Assault def"));
     let aa_vec = numbers(get("AA"));
     let kind = get("Type");
+    let weapons = header
+        .iter()
+        .position(|h| h.starts_with("Weapon components"))
+        .and_then(|i| cells.get(i))
+        .map(String::as_str)
+        .unwrap_or("");
     Some(Row {
         group: group.to_string(),
         name: get("Unit").to_string(),
@@ -564,6 +579,7 @@ fn make_row(group: &str, header: &[String], cells: &[String]) -> Option<Row> {
         } else {
             0
         },
+        fuel_rate: fuel_rate(&toe_vec, weapons),
         morale: parse_morale(get("Morale basic")),
     })
 }
@@ -589,6 +605,35 @@ fn numbers(cell: &str) -> Vec<u32> {
             digits.parse::<u32>().unwrap_or(0)
         })
         .collect()
+}
+
+fn weapon_rates() -> &'static HashMap<&'static str, u32> {
+    static RATES: OnceLock<HashMap<&'static str, u32>> = OnceLock::new();
+    RATES.get_or_init(|| {
+        FUEL_RATES
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(|l| l.rsplit_once('\t'))
+            .map(|(name, rate)| (name, rate.parse().expect("fuel rate")))
+            .collect()
+    })
+}
+
+/// Weapon name without its leading `N ×` count.
+fn weapon_name(part: &str) -> &str {
+    part.trim()
+        .split_once('×')
+        .map_or(part, |(_, name)| name)
+        .trim()
+}
+
+fn fuel_rate(toe: &[u32], weapons: &str) -> u32 {
+    let names: Vec<&str> = weapons.split(';').map(weapon_name).collect();
+    let rates: Vec<u32> = names
+        .iter()
+        .map(|n| weapon_rates().get(n).copied().unwrap_or(0))
+        .collect();
+    dot(toe, &rates)
 }
 
 fn parse_morale(cell: &str) -> Option<i32> {
@@ -688,6 +733,7 @@ fn aggregate(rows: &[Row]) -> Option<Rating> {
     let mut raw_off: u32 = 0;
     let mut raw_def: u32 = 0;
     let mut aa: u32 = 0;
+    let mut fuel_rate: u32 = 0;
     let mut morale_sum: i64 = 0;
     let mut morale_weight: i64 = 0;
 
@@ -696,6 +742,7 @@ fn aggregate(rows: &[Row]) -> Option<Rating> {
         raw_off += row.raw_off;
         raw_def += row.raw_def;
         aa += row.aa;
+        fuel_rate += row.fuel_rate;
         if let Some(m) = row.morale {
             if row.toe > 0 {
                 let w = i64::from(row.toe);
@@ -714,6 +761,7 @@ fn aggregate(rows: &[Row]) -> Option<Rating> {
         aa: aa.min(u32::from(u8::MAX)) as u8,
         raw_off: raw_off.min(u32::from(u16::MAX)) as u16,
         raw_def: raw_def.min(u32::from(u16::MAX)) as u16,
+        fuel_rate: fuel_rate.min(u32::from(u16::MAX)) as u16,
     })
 }
 
@@ -753,6 +801,41 @@ mod tests {
     }
 
     #[test]
+    fn every_roster_weapon_has_a_fuel_rate() {
+        for text in ROSTERS {
+            let mut column = None;
+            for line in text.lines() {
+                if !line.starts_with('|') {
+                    column = None;
+                    continue;
+                }
+                let cells = table_cells(line);
+                if cells.iter().any(|c| c == "Unit") {
+                    let rated = cells.iter().any(|c| c == "Assault off")
+                        && cells.iter().any(|c| c == "Morale basic");
+                    column = cells
+                        .iter()
+                        .position(|c| c.starts_with("Weapon components"))
+                        .filter(|_| rated)
+                        .map(|i| (i, cells.len()));
+                    continue;
+                }
+                let Some((i, len)) = column else { continue };
+                if is_separator(line) || cells.len() != len {
+                    continue;
+                }
+                for part in cells[i].split(';') {
+                    let name = weapon_name(part);
+                    assert!(
+                        weapon_rates().contains_key(name),
+                        "no fuel rate for {name:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn published_formation_ratings_are_aggregated_from_the_rosters() {
         let seventh = formation("7th Armoured Division").expect("7th Armoured Division");
         assert_eq!(
@@ -763,6 +846,7 @@ mod tests {
                 aa: 0,
                 raw_off: 125,
                 raw_def: 143,
+                fuel_rate: 64,
             }
         );
         let fourth_indian = formation("4th Indian Division").expect("4th Indian Division");

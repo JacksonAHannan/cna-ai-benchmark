@@ -156,20 +156,21 @@ No order, no supply. Each side has one standing supply order: an ordered list of
 Send {"type":"supplyOrder","units":[3,1,4]} to replace it. A supplyOrder is outside the 3-to-8 action limit: include it alongside your moves and attacks when needed. In 5v5 team play only the CinC agent may send a supplyOrder; other roles' supply orders are refused as NotControlled.
 
 YOUR TRUCK ASSIGNMENTS (STANDING)
-Truck points are not spent automatically. Each supply phase has `trucks_weekly` points; a unit beyond foot haul from a depot (and not on the road/coast network) can only be fed by spending one truck point on it. Send {"type":"truckOrder","assignments":[{"unit":3,"points":1},{"route":{"q":2,"r":14},"points":2}]} to assign points to a formation (a unit id) or to a depot route (any unit drawing by truck from that depot). A truck-delivered unit uses its own formation assignment first, then a route assignment from the depot that feeds it. A formation uses at most one truck point a week; extra points belong on a depot route. The order is standing until replaced; total assigned points cannot exceed `trucks_weekly`; points only cover the targets named, so an unassigned unit that needs a truck goes short with `noTrucks`. A truckOrder is outside the 3-to-8 action limit, and in 5v5 team play only the CinC may send it.
+Truck points are not spent automatically. Each supply phase has `trucks_weekly` points; a unit beyond foot haul from a depot (and not on the road/coast network) can only be fed by spending one truck point on it. Send {"type":"truckOrder","assignments":[{"unit":3,"points":1},{"route":{"q":2,"r":14},"points":2}]} to assign points to a formation (a unit id) or to a depot route (any unit drawing by truck from that depot). A truck-delivered unit uses its own formation assignment first, then a route assignment from the depot that feeds it. Feeding a formation takes one truck point, plus one for each 120 Fuel Points hauled to it. The order is standing until replaced; total assigned points cannot exceed `trucks_weekly`; points only cover the targets named, so an unassigned unit that needs a truck goes short with `noTrucks`. A truckOrder is outside the 3-to-8 action limit, and in 5v5 team play only the CinC may send it.
 FORWARD SUPPLY DUMPS
-A forward dump is a stocked depot you build in the field. Send {"type":"buildDump","unit":<unitId>} to build one on the hex of a ground unit you own; the hex must be ground with no existing depot or dump, and the dump starts empty with the terrain's published §54.5 stock capacity (village larger, major city unlimited, other terrain the standard dump). Send {"type":"stockDump","from":<hex>,"to":<hex>,"points":<n>} to move supply points from one of your depots into one of your forward dumps; the dump must be within your haul reach of the source depot and under its capacity. Unlike ports, forward dumps are not replenished each week; their stock stays until used or destroyed. If an enemy ground unit overruns a forward dump's hex, the dump and all its stock are lost. `supply.depots` shows each dump's `hex`, `stock`, `capacity` and `forward: true`; build and stock actions are outside the 3-to-8 action limit, and in 5v5 team play only the CinC may send a stockDump.
+A forward dump is a stocked depot you build in the field. Send {"type":"buildDump","unit":<unitId>} to build one on the hex of a ground unit you own; the hex must be ground with no existing depot or dump, and the dump starts empty with the terrain's published §54.5 stock capacity (village larger, major city unlimited, other terrain the standard dump). Send {"type":"stockDump","from":<hex>,"to":<hex>,"points":<n>} (add "fuel":true to move Fuel Points instead) to move supply points from one of your depots into one of your forward dumps; the dump must be within your haul reach of the source depot and under its capacity. Unlike ports, forward dumps are not replenished each week; their stock stays until used or destroyed. If an enemy ground unit overruns a forward dump's hex, the dump and all its stock are lost. `supply.depots` shows each dump's `hex`, `stock`, `capacity` and `forward: true`; build and stock actions are outside the 3-to-8 action limit, and in 5v5 team play only the CinC may send a stockDump.
 Check `supply` in the observation before you decide:
 - `supply.orders` is your standing order, highest priority first.
 - `supply.truck_assignments` lists your standing truck assignments (target and points); `supply.trucks_assigned` totals them.
 - `supply.trucks_free` and `supply.trucks_weekly` are truck points left this week and your weekly allowance.
-- `supply.depots` lists your depots with current `stock`, weekly `capacity` and `forward: true` for your forward supply dumps.
-- `supply.shortages_this_week` reports units that already went short this week, why (`reason`: `noOrder`, `noStock`, `noTrucks`, `outOfReach`), what they needed (`demand`), and what it cost (`water_lost`, `strength_lost`).
+- `supply.depots` lists your depots with current `stock` and `capacity` (ammo, stores and water), `fuel` and `fuel_capacity` (Fuel Points, a separate stock), and `forward: true` for your forward supply dumps.
+- `supply.convoy_fuel_percent` (Axis only) is your standing convoy fuel share.
+- `supply.shortages_this_week` reports units that already went short this week, why (`reason`: `noOrder`, `noStock`, `noTrucks`, `outOfReach`, or `noFuel` when the unit was fed but its tanks could not be filled), what they needed (`demand`), and what it cost (`water_lost`, `strength_lost`).
 - `supply.shortages_next_week` forecasts which units will go short in the next supply phase under your current orders and truck assignments; change them now if you do not like the forecast. The opening week deploys with full stocks; from the next supply phase, no order means no supply. Across a month change the Axis forecast assumes the median convoy die, so treat it as an estimate.
 
 WHAT YOUR UNITS ARE
 - Movement points (`movement`) are the week's budget; terrain costs vary; a unit that is out of supply moves at half rate and loses strength every week.
-- `fuel` is for vehicles only; it evaporates (6% a week, 9% for Commonwealth through August 1941) and a vehicle with no fuel cannot move. Infantry marches on its feet.
+- `fuel` is for vehicles only, in Fuel Points. A move burns the unit's fuel rate for every 5 movement points or part of 5 (more and thirstier vehicles burn more), and its tanks (`fuel_capacity`) hold exactly one full movement allowance. Tanks fill only from depot or dump fuel stocks, in supply-order priority; hauling by truck costs one truck point per 120 Fuel Points. Fuel evaporates (6% a week, 9% for Commonwealth through August 1941), and a vehicle without enough fuel cannot move. Infantry marches on its feet.
 - `water` is a separate stock; a vehicle with no water cannot move either. Italian units also draw water for pasta.
 - `ammo` is needed to attack; `missions` are air sorties.
 - `organization` and `morale` shift the assault columns: close assault favours the bigger formation and the better morale, and a 2:1 raw-strength edge is +2 columns.
@@ -195,7 +196,8 @@ ACTION VARIANTS (hexes are {"q":int,"r":int} axial coordinates)
 - {"type":"supplyOrder","units":[<unitId>,...]}   replace your standing supply priority order (highest first). Units left out go short next week. Standing until changed; separate from the 3-to-8 action limit.
 - {"type":"truckOrder","assignments":[{"unit":<unitId>,"points":<n>},{"route":<hex>,"points":<n>}]}   replace your standing truck point assignments to formations and depot routes. Total points cannot exceed your weekly pool; unassigned truck deliveries go short with `noTrucks`. Standing until changed; separate from the 3-to-8 action limit.
 - {"type":"buildDump","unit":<unitId>}   build a forward supply dump on that ground unit's hex. Fails if the hex is not passable ground or already has a depot or dump.
-- {"type":"stockDump","from":<hex>,"to":<hex>,"points":<n>}   move supply points from one of your depots into one of your forward dumps. Fails if the source lacks stock, the target is not your forward dump, or the dump is out of reach or over capacity.
+- {"type":"convoyOrder","fuelPercent":<0-100>}   Axis only: load this share of convoy tonnage as fuel (8 Fuel Points a ton; the rest is ammo, stores and water at 1 point a ton), starting with next week's convoy. Standing until changed; the default is 50.
+- {"type":"stockDump","from":<hex>,"to":<hex>,"points":<n>,"fuel":<bool>}   move supply points, or Fuel Points when `fuel` is true, from one of your depots into one of your forward dumps. Fails if the source lacks stock, the target is not your forward dump, or the dump is out of reach or over capacity.
 - {"type":"attack","attacker":<unitId>,"target":<unitId>,"airSupport":[<airUnitId>,...]}  attacker adjacent (artillery 1-2 hexes); target visible.
 - {"type":"airRecon","squadron":<airUnitId>,"target":<hex>}  reveals enemy units in and around the hex.
 - {"type":"bomb","squadron":<airUnitId>,"target":<hex>}  bombs a depot (disrupts supply) or pins enemies; enemy air within 15 hexes may scramble.
@@ -635,6 +637,14 @@ fn normalize_action(value: &serde_json::Value) -> serde_json::Value {
             out.insert("unit".to_string(), numeric_value(&unit));
         }
     }
+    if kind.as_deref() == Some("convoyOrder") {
+        if let Some(percent) = ["fuelPercent", "fuel_percent", "percent", "fuel"]
+            .iter()
+            .find_map(|key| map.get(*key))
+        {
+            out.insert("fuelPercent".to_string(), numeric_value(percent));
+        }
+    }
     if kind.as_deref() == Some("stockDump") {
         if let Some(from) = map
             .get("from")
@@ -702,6 +712,7 @@ fn canonical_kind(kind: &str) -> Option<String> {
         | "trucks" => "truckOrder",
         "builddump" | "buildsupplydump" | "constructdump" | "dump" => "buildDump",
         "stockdump" | "supplydump" | "movedump" | "movesupply" | "transferstock" => "stockDump",
+        "convoyorder" | "convoy" | "convoymix" => "convoyOrder",
         "pass" | "hold" | "skip" => "pass",
         "endturn" | "end" | "done" | "finishturn" => "endTurn",
         _ => return None,

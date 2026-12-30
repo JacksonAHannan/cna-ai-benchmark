@@ -69,6 +69,9 @@ pub enum Event {
         amount: u32,
         /// Stock remaining in the dump after the transfer.
         stock: u32,
+        /// The transfer (and `stock`) is in Fuel Points.
+        #[serde(default)]
+        fuel: bool,
     },
     /// A forward dump's stock after a supply phase drew on it.
     DumpStock {
@@ -76,6 +79,8 @@ pub enum Event {
         side: Side,
         hex: Hex,
         stock: u32,
+        #[serde(default)]
+        fuel_stock: u32,
     },
     /// A forward dump overrun by the enemy: the dump and its stock are lost.
     DumpLost {
@@ -99,6 +104,14 @@ pub enum Event {
     Convoy {
         turn: u32,
         tons: u32,
+        /// Share of the tonnage loaded as fuel.
+        #[serde(default)]
+        fuel_percent: u8,
+    },
+    /// The Axis player changed the fuel share of coming convoys.
+    ConvoyOrder {
+        turn: u32,
+        fuel_percent: u8,
     },
     /// Fuel evaporation — CNA's signature 6% / 9%-Commonwealth detail.
     Evaporation {
@@ -120,7 +133,7 @@ pub enum Event {
         from: Hex,
         to: Hex,
         mp_spent: u8,
-        fuel_spent: u8,
+        fuel_spent: u32,
     },
     Attack {
         turn: u32,

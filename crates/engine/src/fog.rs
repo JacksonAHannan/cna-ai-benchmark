@@ -74,6 +74,9 @@ pub struct SupplyView {
     /// Points left in this week's pool after the supply phase.
     pub trucks_free: u32,
     pub trucks_weekly: u32,
+    /// Axis only: standing convoy fuel share, percent of tonnage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub convoy_fuel_percent: Option<u8>,
     pub depots: Vec<DepotStockView>,
     /// Units that will go short next week under the current orders.
     pub shortages_next_week: Vec<SupplyShortageView>,
@@ -90,6 +93,11 @@ pub struct DepotStockView {
     pub name: String,
     pub stock: u32,
     pub capacity: u32,
+    /// Fuel Points held, and the most this depot may hold.
+    #[serde(default)]
+    pub fuel: u32,
+    #[serde(default)]
+    pub fuel_capacity: u32,
     /// True for a player-built forward supply dump rather than a printed port.
     #[serde(default, skip_serializing_if = "is_false")]
     pub forward: bool,
@@ -477,6 +485,8 @@ impl GameState {
                     name,
                     stock: self.depot_stock.get(&hex).copied().unwrap_or(0),
                     capacity: self.depot_limit(hex),
+                    fuel: self.fuel_stock.get(&hex).copied().unwrap_or(0),
+                    fuel_capacity: self.fuel_limit(hex),
                     forward: self.is_forward_dump(hex),
                 })
             })
@@ -509,6 +519,7 @@ impl GameState {
             trucks_assigned,
             trucks_free: self.trucks.get(&side).copied().unwrap_or(0),
             trucks_weekly: self.truck_pool_for(side),
+            convoy_fuel_percent: (side == Side::Axis).then_some(self.fuel_percent),
             depots,
             shortages_next_week: self
                 .supply_forecast(side)
@@ -874,14 +885,12 @@ impl GameState {
             .min_by_key(|&(_, distance)| distance));
         let mut options: Vec<MoveOption> = best
             .into_iter()
-            .filter(|(hex, (cp, _))| {
-                *hex != start && (!mobile || (*cp + 4) / 5 <= unit.fuel as u32)
-            })
+            .filter(|(hex, (cp, _))| *hex != start && (!mobile || unit.fuel_for(*cp) <= unit.fuel))
             .map(|(hex, (cp, path))| MoveOption {
                 to: hex,
                 path,
                 cp,
-                fuel: (cp + 4) / 5,
+                fuel: unit.fuel_for(cp),
                 toward: target.and_then(|(goal, _)| self.map.get(goal).and_then(|cell| cell.name.clone())),
                 gain: target
                     .map(|(goal, from)| from - hex.distance(goal))

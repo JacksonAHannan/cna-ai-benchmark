@@ -167,8 +167,8 @@ test('forward dump stock and losses appear in the weekly views', () => {
     ],
   };
   const c = buildCampaign(scene, withDumps);
-  assert.deepEqual(c.story.weeks[0].dumps, [{ hex: { q: 0, r: 3 }, side: 'Axis', stock: 10 }]);
-  assert.deepEqual(c.story.weeks[1].dumps, [{ hex: { q: 0, r: 3 }, side: 'Axis', stock: 7 }]);
+  assert.deepEqual(c.story.weeks[0].dumps, [{ hex: { q: 0, r: 3 }, side: 'Axis', stock: 10, fuel: 0 }]);
+  assert.deepEqual(c.story.weeks[1].dumps, [{ hex: { q: 0, r: 3 }, side: 'Axis', stock: 7, fuel: 0 }]);
   assert.deepEqual(c.story.weeks[2].dumps, []);
   const orders = weekOrders(c, 1);
   assert.equal(orders[0].text, 'Ariete builds a forward supply dump');

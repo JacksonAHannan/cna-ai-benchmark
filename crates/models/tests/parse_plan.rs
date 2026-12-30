@@ -231,7 +231,9 @@ fn forward_dump_actions_parse_with_loose_hex_and_number_spellings() {
     .expect("dump actions");
     assert!(matches!(&plan[0], Action::BuildDump { unit: 4 }));
     match &plan[1] {
-        Action::StockDump { from, to, points } => {
+        Action::StockDump {
+            from, to, points, ..
+        } => {
             assert_eq!((from.q, from.r), (2, 14));
             assert_eq!((to.q, to.r), (8, 20));
             assert_eq!(*points, 12);
@@ -241,4 +243,18 @@ fn forward_dump_actions_parse_with_loose_hex_and_number_spellings() {
 
     let alias = parse_plan(r#"[{"type":"constructDump","unit":7}]"#).expect("alias");
     assert!(matches!(&alias[0], Action::BuildDump { unit: 7 }));
+}
+
+#[test]
+fn convoy_orders_parse_with_alias_spellings() {
+    for reply in [
+        r#"[{"type":"convoyOrder","fuelPercent":70}]"#,
+        r#"[{"type":"convoy","fuel":"70"}]"#,
+    ] {
+        let plan = parse_plan(reply).expect("plan parses");
+        assert!(
+            matches!(plan[0], Action::ConvoyOrder { fuel_percent: 70 }),
+            "{plan:?}"
+        );
+    }
 }

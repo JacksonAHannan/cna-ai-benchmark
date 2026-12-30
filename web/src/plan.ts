@@ -8,7 +8,7 @@ import { describeTruckOrder, depotNameOf, hexDistance, whereabouts, worldX, worl
 import type { Campaign, FrameUnit } from './campaign.ts';
 import type { Hex, TruckAssignment } from './types';
 
-export type OrderKind = 'move' | 'plan' | 'attack' | 'airRecon' | 'bomb' | 'supplyOrder' | 'truckOrder' | 'buildDump' | 'stockDump' | 'pass' | 'endTurn';
+export type OrderKind = 'move' | 'plan' | 'attack' | 'airRecon' | 'bomb' | 'supplyOrder' | 'truckOrder' | 'buildDump' | 'stockDump' | 'convoyOrder' | 'pass' | 'endTurn';
 
 export interface PlanOrder {
   kind: OrderKind;
@@ -25,6 +25,10 @@ export interface PlanOrder {
   from: Hex | null;
   to: Hex | null;
   points: number;
+  /** `stockDump` moves Fuel Points rather than general supply. */
+  fuel: boolean;
+  /** `convoyOrder`: share of convoy tonnage loaded as fuel. */
+  fuelPercent: number;
 }
 
 type Json = Record<string, unknown>;
@@ -39,6 +43,7 @@ const KINDS: Record<string, OrderKind> = {
   truckorder: 'truckOrder', truckorders: 'truckOrder', truckassignment: 'truckOrder', truckassignments: 'truckOrder', truck: 'truckOrder', trucks: 'truckOrder',
   builddump: 'buildDump', buildsupplydump: 'buildDump', constructdump: 'buildDump', dump: 'buildDump',
   stockdump: 'stockDump', supplydump: 'stockDump', movedump: 'stockDump', movesupply: 'stockDump', transferstock: 'stockDump',
+  convoyorder: 'convoyOrder', convoy: 'convoyOrder', convoymix: 'convoyOrder',
   pass: 'pass', hold: 'pass', skip: 'pass',
   endturn: 'endTurn', end: 'endTurn', done: 'endTurn', finishturn: 'endTurn',
 };
@@ -112,7 +117,7 @@ function asOrder(o: Json): PlanOrder | null {
       : [];
   return {
     kind,
-    unit: kind === 'supplyOrder' || kind === 'truckOrder' || kind === 'stockDump'
+    unit: kind === 'supplyOrder' || kind === 'truckOrder' || kind === 'stockDump' || kind === 'convoyOrder'
       ? null
       : asId(actor ?? o.unit ?? o.unitId ?? o.unit_id ?? o.id),
     target: asTarget(target),
@@ -123,6 +128,8 @@ function asOrder(o: Json): PlanOrder | null {
     from: kind === 'stockDump' ? asHex(o.from ?? o.source ?? o.fromHex) : null,
     to: kind === 'stockDump' ? asHex(o.to ?? o.dump ?? o.target ?? o.hex) : null,
     points: kind === 'stockDump' ? asNumber(o.points ?? o.amount ?? o.supply) ?? 0 : 0,
+    fuel: kind === 'stockDump' && o.fuel === true,
+    fuelPercent: kind === 'convoyOrder' ? asNumber(o.fuelPercent ?? o.fuel_percent ?? o.percent ?? o.fuel) ?? 0 : 0,
   };
 }
 
@@ -334,12 +341,14 @@ export function describePlan(campaign: Campaign | null, turn: number, orders: Pl
   };
 
   const groups: PlanGroup[] = [];
-  for (const { kind, unit: id, target, note, airSupport, units: priority, assignments, from, to, points } of orders) {
+  for (const { kind, unit: id, target, note, airSupport, units: priority, assignments, from, to, points, fuel, fuelPercent } of orders) {
     const line: PlanLine = { kind, text: '', note, hexes: null, heading: null };
     if (kind === 'buildDump') {
       line.text = 'Build a forward supply dump';
     } else if (kind === 'stockDump') {
-      line.text = `Stock dump: move ${points} supply from ${place(from)} to ${place(to)}`;
+      line.text = `Stock dump: move ${points} ${fuel ? 'fuel' : 'supply'} from ${place(from)} to ${place(to)}`;
+    } else if (kind === 'convoyOrder') {
+      line.text = `Convoy order: load ${fuelPercent}% fuel`;
     } else if (kind === 'supplyOrder') {
       line.text = priority.length
         ? `Supply order: ${priority.map(nameOf).join(' → ')}`
@@ -367,7 +376,7 @@ export function describePlan(campaign: Campaign | null, turn: number, orders: Pl
     else if (kind === 'pass') line.text = 'Pass';
     else line.text = kind === 'endTurn' ? 'End the week' : kind === 'truckOrder' ? 'Truck order' : 'Supply order';
 
-    const sideLevel = kind === 'supplyOrder' || kind === 'truckOrder' || kind === 'stockDump' || kind === 'pass' || kind === 'endTurn';
+    const sideLevel = kind === 'supplyOrder' || kind === 'truckOrder' || kind === 'stockDump' || kind === 'convoyOrder' || kind === 'pass' || kind === 'endTurn';
     const owner = sideLevel ? null : id;
     const last = groups[groups.length - 1];
     if (last && owner !== null && last.id === owner) last.lines.push(line);
@@ -376,6 +385,7 @@ export function describePlan(campaign: Campaign | null, turn: number, orders: Pl
         kind === 'supplyOrder' ? 'Supply order'
         : kind === 'truckOrder' ? 'Truck order'
         : kind === 'stockDump' ? 'Stock dump'
+        : kind === 'convoyOrder' ? 'Convoy order'
         : owner !== null ? nameOf(owner)
         : sideLevel ? '' : 'Unnamed unit';
       groups.push({ id: owner, name, unit: owner !== null ? units.get(owner) ?? null : null, lines: [line] });

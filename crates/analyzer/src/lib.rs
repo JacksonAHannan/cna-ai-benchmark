@@ -118,7 +118,7 @@ pub fn summarize(events: &[Event]) -> GameSummary {
                 s.turns = s.turns.max(*turn);
                 s.air_combats += 1;
             }
-            Event::Convoy { turn, tons } => {
+            Event::Convoy { turn, tons, .. } => {
                 s.turns = s.turns.max(*turn);
                 s.convoy_tons += tons;
             }
