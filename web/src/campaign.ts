@@ -376,12 +376,14 @@ function orderText(campaign: Campaign, action: RecordAction, names: Map<number, 
         ? `Truck order: ${parts}`
         : 'Cleared the truck order (no trucks assigned)';
     }
+    case 'convoyOrder':
+      return `Loads coming convoys with ${action.fuelPercent ?? 0}% fuel`;
     case 'buildDump':
       return `${name ?? 'A unit'} builds a forward supply dump`;
     case 'stockDump': {
       const from = action.from ? whereabouts(campaign, action.from) : 'a depot';
       const to = action.to ? whereabouts(campaign, action.to) : 'a forward dump';
-      return `Stocks the forward dump at ${to}: ${action.points ?? 0} supply points from ${from}`;
+      return `Stocks the forward dump at ${to}: ${action.points ?? 0} ${action.fuel ? 'fuel' : 'supply'} points from ${from}`;
     }
     case 'airRecon':
       return `${name} scouts ${target ?? 'ahead'}`;

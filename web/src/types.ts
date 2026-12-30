@@ -110,6 +110,8 @@ export interface Event {
   tons?: number;
   capacity?: number;
   stock?: number;
+  fuel?: boolean;
+  fuel_stock?: number;
   by?: Side;
   status?: string;
   demand?: number;

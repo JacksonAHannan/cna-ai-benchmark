@@ -63,10 +63,24 @@ pub enum Action {
     /// Build a forward supply dump on the hex of one of the side's ground units.
     #[serde(rename = "buildDump")]
     BuildDump { unit: UnitId },
+    /// Axis only: the share of convoy tonnage to load as fuel, from the next
+    /// convoy on (§56 plans convoys a Game-Turn ahead).
+    #[serde(rename = "convoyOrder")]
+    ConvoyOrder {
+        #[serde(rename = "fuelPercent")]
+        fuel_percent: u8,
+    },
     /// Move supply points from one of the side's depots into one of its forward
     /// supply dumps.
     #[serde(rename = "stockDump")]
-    StockDump { from: Hex, to: Hex, points: u32 },
+    StockDump {
+        from: Hex,
+        to: Hex,
+        points: u32,
+        /// Move Fuel Points instead of general supply points.
+        #[serde(default)]
+        fuel: bool,
+    },
     Pass,
     EndTurn,
 }
@@ -215,7 +229,9 @@ mod tests {
         )
         .expect("deserialize stockDump");
         match stock {
-            Action::StockDump { from, to, points } => {
+            Action::StockDump {
+                from, to, points, ..
+            } => {
                 assert_eq!(from, Hex { q: 2, r: 14 });
                 assert_eq!(to, Hex { q: 8, r: 20 });
                 assert_eq!(points, 12);

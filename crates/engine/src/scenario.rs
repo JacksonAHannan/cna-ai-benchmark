@@ -32,6 +32,9 @@ pub struct UnitSpec {
     /// Raw close-assault points at full strength, defending.
     #[serde(default)]
     pub raw_def: u16,
+    /// Fuel Points per 5 CP at full strength (0 = unrated).
+    #[serde(default)]
+    pub fuel_rate: u16,
     pub row: i16,
     pub col: i16,
 }
@@ -50,9 +53,9 @@ impl UnitSpec {
     ) -> Self {
         // Published order-of-battle ratings replace the hand-entered strength,
         // morale and type placeholders whenever the roster resolves the name.
-        let (strength, morale, aa, raw_off, raw_def) = match crate::ob::formation(name)
+        let (strength, morale, aa, raw_off, raw_def, fuel_rate) = match crate::ob::formation(name)
         {
-            Some(r) => (r.strength, r.morale, r.aa, r.raw_off, r.raw_def),
+            Some(r) => (r.strength, r.morale, r.aa, r.raw_off, r.raw_def, r.fuel_rate),
             None => {
                 let (off, def) = crate::unit::placeholder_assault(kind);
                 (
@@ -61,6 +64,7 @@ impl UnitSpec {
                     crate::unit::placeholder_aa(kind),
                     u16::from(strength) * u16::from(off),
                     u16::from(strength) * u16::from(def),
+                    0,
                 )
             }
         };
@@ -75,6 +79,7 @@ impl UnitSpec {
             aa,
             raw_off,
             raw_def,
+            fuel_rate,
             row,
             col,
         }
@@ -490,6 +495,7 @@ impl Scenario {
                     spec.raw_def,
                     hex,
                 )
+                .with_fuel_rate(spec.fuel_rate)
             })
             .collect()
     }

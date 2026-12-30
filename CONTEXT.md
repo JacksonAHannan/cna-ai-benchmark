@@ -45,14 +45,13 @@ must be brought in line with this file.
   the standing **Truck Assignment** directs.
 - **Truck Assignment**: a side's standing allocation of weekly truck points (`Action::TruckOrder`) to
   formations (unit ids) or depot routes. A truck-delivered unit spends one point from its formation
-  assignment first, then from a route assignment for the depot feeding it. A formation can use at most one
-  point a week; extra points belong on a route. Assigned points cannot exceed the weekly pool, and a unit
+  assignment first, then from a route assignment for the depot feeding it. A delivery costs one point, plus one per 120 Fuel Points hauled. Assigned points cannot exceed the weekly pool, and a unit
   with no covering assignment goes short with `noTrucks`.
 - **Forward Supply Dump**: a player-built depot on an own ground unit's hex (`Action::BuildDump`). Stock is
   moved into it from an owned depot within haul reach (`Action::StockDump`) and persists weekly until used;
   an enemy ground unit overrunning the hex destroys the dump and its stock, reported as a loss in events,
   the observation, live view and digest.
-- **Fuel**: carried by mobile units and depots. Consumed by movement; **Evaporation** reduces it each turn.
+- **Fuel**: counted in **Fuel Points** (1/8 ton), a stock apart from other supply, held in vehicle tanks, depots and dumps. A move burns the unit's **fuel rate** per 5 movement points; **Evaporation** reduces tanks each turn.
 - **Water**: supply abstracted as water; **Italian** infantry carry a higher water demand to reflect the
   *pasta rule*.
 

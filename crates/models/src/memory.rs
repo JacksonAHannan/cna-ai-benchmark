@@ -657,12 +657,14 @@ pub fn render_event(event: &Event) -> Option<MemoryEvent> {
             to,
             amount,
             stock,
+            fuel,
         } => (
             "dump-stocked",
             Some(*turn),
             Some(side.to_string()),
             format!(
-                "Game-Turn {turn}: {side} moved {amount} supply points from {} to the forward dump at {} ({stock} in dump)",
+                "Game-Turn {turn}: {side} moved {amount} {} points from {} to the forward dump at {} ({stock} in dump)",
+                if *fuel { "fuel" } else { "supply" },
                 render_hex(*from),
                 render_hex(*to)
             ),
@@ -672,12 +674,13 @@ pub fn render_event(event: &Event) -> Option<MemoryEvent> {
             side,
             hex,
             stock,
+            fuel_stock,
         } => (
             "dump-stock",
             Some(*turn),
             Some(side.to_string()),
             format!(
-                "Game-Turn {turn}: {side} forward dump at {} holds {stock} supply points",
+                "Game-Turn {turn}: {side} forward dump at {} holds {stock} supply points and {fuel_stock} fuel points",
                 render_hex(*hex)
             ),
         ),
@@ -711,11 +714,21 @@ pub fn render_event(event: &Event) -> Option<MemoryEvent> {
                 "Game-Turn {turn}: {name} (unit {unit}) went short: lost {water_lost} water and {strength_lost} strength"
             ),
         ),
-        Event::Convoy { turn, tons } => (
+        Event::Convoy {
+            turn,
+            tons,
+            fuel_percent,
+        } => (
             "convoy",
             Some(*turn),
             None,
-            format!("Game-Turn {turn}: a convoy delivered {tons} tons to Axis ports"),
+            format!("Game-Turn {turn}: a convoy delivered {tons} tons to Axis ports, {fuel_percent}% of it fuel"),
+        ),
+        Event::ConvoyOrder { turn, fuel_percent } => (
+            "convoy-order",
+            Some(*turn),
+            Some(Side::Axis.to_string()),
+            format!("Game-Turn {turn}: Axis ordered coming convoys loaded {fuel_percent}% with fuel"),
         ),
         Event::Evaporation {
             turn,
@@ -900,8 +913,17 @@ fn render_action(action: &Action) -> String {
         Action::BuildDump { unit } => {
             format!("a forward supply dump built by unit {unit}")
         }
-        Action::StockDump { from, to, points } => format!(
-            "a dump transfer of {points} supply points from {} to {}",
+        Action::ConvoyOrder { fuel_percent } => {
+            format!("a convoy order for {fuel_percent}% fuel")
+        }
+        Action::StockDump {
+            from,
+            to,
+            points,
+            fuel,
+        } => format!(
+            "a dump transfer of {points} {} points from {} to {}",
+            if *fuel { "fuel" } else { "supply" },
             render_hex(*from),
             render_hex(*to)
         ),
@@ -987,7 +1009,7 @@ fn event_belongs_to(event: &Event, side: Side, state: &GameState) -> bool {
         Event::DepotCaptured { .. } | Event::DumpLost { .. } => true,
         // Tonnage delivered is Axis logistics, and the Allied player does not get
         // to read the enemy's supply columns for free.
-        Event::Convoy { .. } => side == Side::Axis,
+        Event::Convoy { .. } | Event::ConvoyOrder { .. } => side == Side::Axis,
         Event::TurnStart { side: s, .. }
         | Event::TurnEnd { side: s, .. }
         | Event::PhaseStart { side: s, .. }

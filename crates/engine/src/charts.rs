@@ -339,6 +339,9 @@ pub const AMMO_TONS: f64 = 4.0;
 pub const STORES_TONS: f64 = 1.0;
 pub const WATER_TONS: f64 = 1.0 / 6.0;
 
+/// §54.5: one Fuel Point weighs 1/8 ton.
+pub const FUEL_POINTS_PER_TON: u32 = 8;
+
 /// Carrying capacity of one truck point (alternatives, not additive; §54).
 pub struct TruckCapacity {
     pub infantry: f64, // TOE points (light carries 1/2)

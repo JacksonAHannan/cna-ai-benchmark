@@ -3,6 +3,7 @@
 
 use crate::action::TruckAssignment;
 use crate::campaign::CampaignRules;
+use crate::charts::{DUMP_MAXIMA, FUEL_POINTS_PER_TON, TRUCK_CAPACITY};
 use crate::events::{Event, EventLog};
 use crate::map::{Hex, Map, Terrain};
 use crate::rng::Rng;
@@ -56,6 +57,12 @@ pub struct GameState {
     #[serde(default)]
     pub(crate) depot_bombed_stage: HashSet<Hex>,
     pub(crate) axis_convoy: u32,
+    /// Fuel Points in this week's Axis convoy.
+    pub(crate) axis_convoy_fuel: u32,
+    /// Standing Axis order: percent of convoy tonnage loaded as fuel.
+    pub(crate) fuel_percent: u8,
+    /// Fuel Points held per depot; `depot_stock` holds everything else.
+    pub(crate) fuel_stock: HashMap<Hex, u32>,
     /// The side each depot currently supplies. The map keeps the starting
     /// owner, so a captured port can be handed back and the scenario stays the
     /// same for every game reconstructed from it.
@@ -134,7 +141,20 @@ struct SupplyDecision {
     by_truck: bool,
     reason: Option<SupplyShortageReason>,
     demand: u32,
+    /// Fuel Points delivered into the unit's tanks.
+    fuel: u32,
 }
+
+/// What a supply phase leaves behind in the depots and the truck pool.
+struct Allocation {
+    decisions: Vec<SupplyDecision>,
+    stocks: HashMap<Hex, u32>,
+    fuel_stocks: HashMap<Hex, u32>,
+    trucks: u32,
+}
+
+/// Convoy fuel share until the Axis player orders otherwise.
+pub const DEFAULT_FUEL_PERCENT: u8 = 50;
 
 /// A unit's standing intent. It is the model's own sentence about what it is doing,
 /// not the engine's guess: the engine only remembers it, echoes it, and points the
@@ -224,7 +244,8 @@ impl GameState {
                 spec.raw_off,
                 spec.raw_def,
                 hex,
-            );
+            )
+            .with_fuel_rate(spec.fuel_rate);
             units.insert(next_id, unit);
             next_id += 1;
         }
@@ -276,6 +297,9 @@ impl GameState {
             depot_damage: HashMap::new(),
             depot_bombed_stage: HashSet::new(),
             axis_convoy: 0,
+            axis_convoy_fuel: 0,
+            fuel_percent: DEFAULT_FUEL_PERCENT,
+            fuel_stock: HashMap::new(),
             depot_owners,
             forward_dumps: HashMap::new(),
             depot_stock: HashMap::new(),
@@ -329,10 +353,11 @@ impl GameState {
         // stock came out an order of magnitude below demand: every Axis unit was
         // OutOfSupply on week 1, water drained to zero, and a waterless unit
         // cannot move — the board froze while the models passed their turns.
-        self.axis_convoy = tons / 4;
+        (self.axis_convoy, self.axis_convoy_fuel) = self.load_convoy(tons / 4);
         self.log.push(Event::Convoy {
             turn: self.turn,
             tons,
+            fuel_percent: self.fuel_percent,
         });
         self.replenish_depots();
         for (s, n) in self.truck_pool {
@@ -443,6 +468,8 @@ impl GameState {
                 };
                 parent.max_strength -= removed_max as u8;
                 parent.strength -= moved as u8;
+                parent.fuel_rate = parent.fuel_rate.saturating_sub(split.fuel_rate);
+                parent.sync_fuel();
                 parent.raw_off = parent.raw_off.saturating_sub(split.raw_off);
                 parent.raw_def = parent.raw_def.saturating_sub(split.raw_def);
                 parent.aa = parent.aa.saturating_sub(split.aa);
@@ -491,7 +518,9 @@ impl GameState {
                 spec.raw_def,
                 hex,
             );
+            unit = unit.with_fuel_rate(spec.fuel_rate);
             unit.strength = child_strength;
+            unit.refill_tanks();
             self.log.push(Event::Reinforcement {
                 turn: self.turn,
                 unit: id,
@@ -608,6 +637,20 @@ impl GameState {
         }
     }
 
+    /// Fuel Points a depot may hold: the §54 dump maximum for a forward dump,
+    /// the port's tonnage otherwise.
+    pub fn fuel_limit(&self, hex: Hex) -> u32 {
+        if !self.is_forward_dump(hex) {
+            return self.depot_limit(hex).saturating_mul(FUEL_POINTS_PER_TON);
+        }
+        let row = match self.map.get(hex).map(|cell| cell.terrain) {
+            Some(Terrain::MajorCity) => 2,
+            Some(Terrain::Village) => 0,
+            _ => 1,
+        };
+        DUMP_MAXIMA[row][1]
+    }
+
     /// A port's current efficiency level (0 for a non-port depot).
     pub fn depot_efficiency(&self, hex: Hex) -> u32 {
         let max = self.depot_max_efficiency(hex);
@@ -672,12 +715,18 @@ impl GameState {
     /// (bounded by port capacity); Axis supply arrives by sea and is allocated
     /// proportionally to port capacity, capped by the weekly convoy tonnage.
     pub(crate) fn replenish_depots(&mut self) {
-        self.depot_stock = self.stocked_depots(self.axis_convoy);
+        self.depot_stock = self.stocked_depots(self.axis_convoy, false);
+        self.fuel_stock = self.stocked_depots(self.axis_convoy_fuel, true);
     }
 
     /// The stocks a depot network would hold with the given weekly Axis convoy,
     /// without mutating the game state. Used by replenishment and the forecast.
-    fn stocked_depots(&self, axis_convoy: u32) -> HashMap<Hex, u32> {
+    fn stocked_depots(&self, axis_convoy: u32, fuel: bool) -> HashMap<Hex, u32> {
+        let held = if fuel {
+            &self.fuel_stock
+        } else {
+            &self.depot_stock
+        };
         let mut stocks = HashMap::new();
         let axis_cap: u32 = self
             .map
@@ -696,6 +745,8 @@ impl GameState {
                 } else {
                     0
                 }
+            } else if fuel {
+                cap.saturating_mul(FUEL_POINTS_PER_TON)
             } else {
                 cap
             };
@@ -704,14 +755,21 @@ impl GameState {
         // Forward dumps are not replenished from the convoy: they keep whatever
         // stock the side moved into them.
         for &hex in self.forward_dumps.keys() {
-            stocks.insert(hex, self.depot_stock.get(&hex).copied().unwrap_or(0));
+            stocks.insert(hex, held.get(&hex).copied().unwrap_or(0));
         }
         stocks
     }
 
+    /// Split a week's tonnage into general supply points (1 per ton) and Fuel
+    /// Points (8 per ton) by the standing fuel share.
+    fn load_convoy(&self, tons: u32) -> (u32, u32) {
+        let fuel_tons = (u64::from(tons) * u64::from(self.fuel_percent) / 100) as u32;
+        (tons - fuel_tons, fuel_tons * FUEL_POINTS_PER_TON)
+    }
+
     /// The Axis convoy expected next week, for the supply forecast. Same-month
     /// weeks reuse this week's tonnage; a month roll uses the chart's median die.
-    fn forecast_axis_convoy(&self) -> u32 {
+    fn forecast_axis_convoy(&self) -> (u32, u32) {
         let next_turn = self.turn + 1;
         let months_elapsed = next_turn.saturating_sub(1) / 4;
         let total = self.start_month + months_elapsed;
@@ -719,9 +777,10 @@ impl GameState {
         let month = (total - 1) % 12 + 1;
         let (current_year, current_month) = self.current_month();
         if year == current_year && month == current_month {
-            self.axis_convoy
+            // Same tonnage, reloaded to the current order.
+            self.load_convoy(self.axis_convoy + self.axis_convoy_fuel / FUEL_POINTS_PER_TON)
         } else {
-            crate::charts::monthly_tonnage(year, month, 3).unwrap_or(0) / 4
+            self.load_convoy(crate::charts::monthly_tonnage(year, month, 3).unwrap_or(0) / 4)
         }
     }
 
@@ -869,9 +928,8 @@ impl GameState {
     /// One unit's draw for a supply phase, in supply points.
     fn supply_demand(&self, id: UnitId) -> (Hex, u32, String) {
         let unit = self.units.get(&id).unwrap();
-        let fuel_need = unit.fuel_capacity.saturating_sub(unit.fuel) as u32;
         let ammo_need = unit.ammo_capacity.saturating_sub(unit.ammo) as u32;
-        let demand = unit.stores_draw() + unit.water_draw() + fuel_need + ammo_need;
+        let demand = unit.stores_draw() + unit.water_draw() + ammo_need;
         (unit.hex.unwrap(), demand, unit.name.clone())
     }
 
@@ -880,9 +938,10 @@ impl GameState {
         &self,
         side: Side,
         mut stocks: HashMap<Hex, u32>,
+        mut fuel_stocks: HashMap<Hex, u32>,
         mut trucks: u32,
         skip: &HashSet<UnitId>,
-    ) -> (Vec<SupplyDecision>, HashMap<Hex, u32>, u32) {
+    ) -> Allocation {
         let depots = self.depots_of(side);
         let budget = SUPPLY_ROUTE_CP
             .iter()
@@ -943,6 +1002,7 @@ impl GameState {
                     by_truck: false,
                     reason: Some(SupplyShortageReason::NoOrder),
                     demand,
+                    fuel: 0,
                 });
                 continue;
             }
@@ -966,7 +1026,7 @@ impl GameState {
             // costs a truck point; try those first so a route credit is kept
             // for a unit that has no free depot.
             candidates.sort_by_key(|(_, by_truck)| *by_truck);
-            for (i, by_truck) in candidates {
+            for &(i, by_truck) in &candidates {
                 let d = depots[i];
                 tried = true;
                 let stock = stocks.get(&d).copied().unwrap_or(0);
@@ -994,7 +1054,41 @@ impl GameState {
                     break;
                 }
             }
-            let reason = if supplied {
+            // Fuel is its own stock: tanks fill from whatever reachable depots
+            // hold, and hauling it costs a truck point per 120 (§54).
+            let unit = &self.units[&id];
+            let mut need = unit.fuel_capacity.saturating_sub(unit.fuel);
+            let mut fuel = 0;
+            for &(i, by_truck) in &candidates {
+                if need == 0 {
+                    break;
+                }
+                let d = depots[i];
+                let stock = fuel_stocks.get(&d).copied().unwrap_or(0);
+                let mut take = need.min(stock);
+                if by_truck {
+                    let mut hauled = 0;
+                    while hauled < take && trucks > 0 {
+                        let Some(credit) = truck_credit(&credits, id, d) else {
+                            break;
+                        };
+                        credits[credit].2 -= 1;
+                        trucks -= 1;
+                        hauled += TRUCK_CAPACITY[1].fuel;
+                        used_truck = true;
+                    }
+                    take = take.min(hauled);
+                }
+                if take > 0 {
+                    fuel_stocks.insert(d, stock - take);
+                    need -= take;
+                    fuel += take;
+                }
+            }
+
+            let reason = if supplied && need > 0 {
+                Some(SupplyShortageReason::NoFuel)
+            } else if supplied {
                 None
             } else if truck_blocked_with_stock {
                 Some(SupplyShortageReason::NoTrucks)
@@ -1010,34 +1104,51 @@ impl GameState {
                 by_truck: used_truck,
                 reason,
                 demand,
+                fuel,
             });
         }
-        (decisions, stocks, trucks)
+        Allocation {
+            decisions,
+            stocks,
+            fuel_stocks,
+            trucks,
+        }
     }
 
     fn run_supply(&mut self) {
         let side = self.active;
         let stocks = self.depot_stock.clone();
-        let before_dumps: Vec<(Hex, u32)> = self
+        let fuel_stocks = self.fuel_stock.clone();
+        let before_dumps: Vec<(Hex, u32, u32)> = self
             .forward_dumps()
             .into_iter()
             .filter(|(_, dump_side)| *dump_side == side)
-            .map(|(hex, _)| (hex, stocks.get(&hex).copied().unwrap_or(0)))
+            .map(|(hex, _)| {
+                let held = |s: &HashMap<Hex, u32>| s.get(&hex).copied().unwrap_or(0);
+                (hex, held(&stocks), held(&fuel_stocks))
+            })
             .collect();
         let trucks = self.trucks.get(&side).copied().unwrap_or(0);
         let skipped = HashSet::new();
-        let (decisions, new_stocks, new_trucks) =
-            self.allocate_supply(side, stocks, trucks, &skipped);
-        self.depot_stock = new_stocks;
-        self.trucks.insert(side, new_trucks);
-        for (hex, before) in before_dumps {
+        let Allocation {
+            decisions,
+            stocks,
+            fuel_stocks,
+            trucks,
+        } = self.allocate_supply(side, stocks, fuel_stocks, trucks, &skipped);
+        self.depot_stock = stocks;
+        self.fuel_stock = fuel_stocks;
+        self.trucks.insert(side, trucks);
+        for (hex, before, fuel_before) in before_dumps {
             let after = self.depot_stock.get(&hex).copied().unwrap_or(0);
-            if after != before {
+            let fuel_after = self.fuel_stock.get(&hex).copied().unwrap_or(0);
+            if after != before || fuel_after != fuel_before {
                 self.log.push(Event::DumpStock {
                     turn: self.turn,
                     side,
                     hex,
                     stock: after,
+                    fuel_stock: fuel_after,
                 });
             }
         }
@@ -1045,6 +1156,7 @@ impl GameState {
         let mut shortages = Vec::new();
         for decision in decisions {
             let unit = self.units.get_mut(&decision.unit).unwrap();
+            unit.fuel += decision.fuel;
             unit.supply = if decision.supplied {
                 SupplyStatus::InSupply
             } else {
@@ -1103,9 +1215,13 @@ impl GameState {
                     .min()
             })
             .collect();
-        let stocks = self.stocked_depots(self.forecast_axis_convoy());
+        let (general, fuel) = self.forecast_axis_convoy();
+        let stocks = self.stocked_depots(general, false);
+        let fuel_stocks = self.stocked_depots(fuel, true);
         let trucks = self.truck_pool_for(side);
-        let (decisions, _, _) = self.allocate_supply(side, stocks, trucks, &withdrawn);
+        let decisions = self
+            .allocate_supply(side, stocks, fuel_stocks, trucks, &withdrawn)
+            .decisions;
         let mut shortages: Vec<SupplyShortage> = decisions
             .into_iter()
             .filter_map(|decision| {
@@ -1149,9 +1265,6 @@ impl GameState {
             if unit.supply == SupplyStatus::InSupply {
                 unit.ammo = unit.ammo_capacity;
                 unit.water = unit.water_capacity;
-                if unit.fuel_capacity > 0 {
-                    unit.fuel = unit.fuel_capacity;
-                }
             } else {
                 // Out of supply: water depletes — unless the unit sits on an
                 // oasis or major city, which provide unlimited water (§52).
@@ -1178,7 +1291,7 @@ impl GameState {
             // 6% baseline / 9% Commonwealth through August 1941), rounded down (§49.3).
             if unit.fuel > 0 {
                 let rate: u8 = unit.nationality.fuel_evaporation_percent(year, month);
-                let amount = (unit.fuel as u32 * rate as u32 / 100) as u8;
+                let amount = unit.fuel * u32::from(rate) / 100;
                 if amount > 0 {
                     unit.fuel = unit.fuel.saturating_sub(amount);
                     let subject = format!("{} (fuel {})", unit.name, unit.fuel);
@@ -1186,7 +1299,7 @@ impl GameState {
                         turn: self.turn,
                         side,
                         subject,
-                        amount: amount as u32,
+                        amount,
                         rate_percent: rate,
                     });
                 }
@@ -1209,6 +1322,7 @@ impl GameState {
                 let before = unit.strength;
                 let loss = attrition_loss(unit.strength);
                 unit.strength = unit.strength.saturating_sub(loss);
+                unit.sync_fuel();
                 strength_lost = before.saturating_sub(unit.strength) as u32;
                 if unit.strength == 0 {
                     self.eliminate_unit(id, "attrition (out of supply)");
@@ -1257,6 +1371,7 @@ impl GameState {
             let recovered = ((reserve as u32 * pct as u32 + 99) / 100) as u8;
             let u = self.units.get_mut(&id).unwrap();
             u.strength = u.strength.saturating_add(recovered.max(1));
+            u.sync_fuel();
         }
     }
 
@@ -1477,6 +1592,16 @@ impl GameState {
             out.push_str(&format!("stock={},{}=|{}\n", h.q, h.r, v));
         }
 
+        out.push_str(&format!(
+            "convoy_fuel={}|percent={}\n",
+            self.axis_convoy_fuel, self.fuel_percent
+        ));
+        let mut fuel: Vec<(&Hex, &u32)> = self.fuel_stock.iter().collect();
+        fuel.sort_by_key(|(h, _)| (h.r, h.q));
+        for (h, v) in fuel {
+            out.push_str(&format!("fuel={},{}=|{}\n", h.q, h.r, v));
+        }
+
         let mut damage: Vec<(&Hex, &u32)> = self.depot_damage.iter().collect();
         damage.sort_by_key(|(h, _)| (h.r, h.q));
         for (h, v) in damage {
@@ -1593,7 +1718,7 @@ mod tests {
     use crate::scenario::compass_scenario;
     use crate::side::Nationality;
 
-    fn british_unit_with_fuel_capacity(state: &mut GameState, capacity: u8) -> UnitId {
+    fn british_unit_with_fuel_capacity(state: &mut GameState, capacity: u32) -> UnitId {
         let (id, _) = state
             .units
             .iter_mut()
@@ -1622,8 +1747,39 @@ mod tests {
 
         // Turn 49 is September 1941, the first 6% turn.
         state.turn = 49;
+        state.units.get_mut(&id).unwrap().fuel = 100;
         state.weekly_attrition();
         assert_eq!(state.units[&id].fuel, 94, "September 1941 should lose 6%");
+    }
+
+    #[test]
+    fn tanks_and_burn_follow_the_vehicle_fuel_rate() {
+        let state = GameState::new(compass_scenario(), 3);
+        let template = state.units.values().next().unwrap();
+        let mut tank = Unit::rated(
+            template.id,
+            "tanks",
+            Side::Allied,
+            template.nationality,
+            UnitType::Armor,
+            10,
+            template.organization,
+            0,
+            0,
+            0,
+            0,
+            template.hex.unwrap(),
+        )
+        .with_fuel_rate(40);
+        // §49.14: CPA 25 / 5 x 40; §49.13: 40 per five CP or fraction.
+        assert_eq!((tank.fuel, tank.fuel_capacity), (200, 200));
+        assert_eq!(tank.fuel_for(12), 120);
+
+        // Losing half the tanks halves the burn, the capacity and their fuel.
+        tank.strength = 5;
+        tank.sync_fuel();
+        assert_eq!((tank.fuel, tank.fuel_capacity), (100, 100));
+        assert_eq!(tank.fuel_for(5), 20);
     }
 
     #[test]
@@ -2218,25 +2374,6 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, crate::ActionErrorKind::UnknownUnit);
 
-        let error = state
-            .apply(
-                Side::Allied,
-                &crate::action::Action::TruckOrder {
-                    assignments: vec![TruckAssignment {
-                        unit: Some(first),
-                        route: None,
-                        points: 2,
-                    }],
-                },
-            )
-            .unwrap_err();
-        assert_eq!(error.code, crate::ActionErrorKind::InvalidAssignment);
-        assert!(
-            error.message.contains("at most one truck point"),
-            "formation error should explain the single point: {}",
-            error.message
-        );
-
         let pool = state.truck_pool_for(Side::Allied);
         let error = state
             .apply(
@@ -2434,7 +2571,7 @@ mod tests {
             (year, month + 1)
         };
         let expected = crate::charts::monthly_tonnage(next_year, next_month, 3).unwrap_or(0) / 4;
-        assert_eq!(state.forecast_axis_convoy(), expected);
+        assert_eq!(state.forecast_axis_convoy(), state.load_convoy(expected));
     }
 
     #[test]

@@ -57,6 +57,9 @@ pub enum SupplyShortageReason {
     NoOrder,
     /// A reachable depot did not have enough stock for the unit's draw.
     NoStock,
+    /// Vehicle tanks could not be filled: no reachable fuel, or not enough
+    /// truck points to haul it.
+    NoFuel,
     /// A depot was in range only by truck, and no assigned truck point was left.
     NoTrucks,
     /// No owned depot could reach the unit within the haul budget or road net.
@@ -68,6 +71,7 @@ impl SupplyShortageReason {
         match self {
             SupplyShortageReason::NoOrder => "noOrder",
             SupplyShortageReason::NoStock => "noStock",
+            SupplyShortageReason::NoFuel => "noFuel",
             SupplyShortageReason::NoTrucks => "noTrucks",
             SupplyShortageReason::OutOfReach => "outOfReach",
         }
@@ -79,6 +83,7 @@ impl std::fmt::Display for SupplyShortageReason {
         f.write_str(match self {
             SupplyShortageReason::NoOrder => "no order",
             SupplyShortageReason::NoStock => "no stock",
+            SupplyShortageReason::NoFuel => "no fuel",
             SupplyShortageReason::NoTrucks => "no trucks",
             SupplyShortageReason::OutOfReach => "out of reach",
         })
@@ -123,8 +128,11 @@ pub struct Unit {
     pub movement: u8,
     pub movement_allowance: u8,
     /// Fuel carried by mobile/air units.
-    pub fuel: u8,
-    pub fuel_capacity: u8,
+    pub fuel: u32,
+    pub fuel_capacity: u32,
+    /// §49.13 Fuel Points per 5 CP at full strength, sum(TOE × weapon rate).
+    #[serde(default)]
+    pub fuel_rate: u16,
     pub supply: SupplyStatus,
     /// Air units: sorties remaining this turn.
     pub missions: u8,
@@ -220,18 +228,12 @@ impl Unit {
         raw_def: u16,
         hex: Hex,
     ) -> Self {
-        let fuel_capacity = match kind {
-            UnitType::Armor => 12,
-            UnitType::Motorized => 10,
-            UnitType::Air => 8,
-            _ => 0,
-        };
         let ammo_capacity = match kind {
             UnitType::Air => 0,
             UnitType::Artillery => 4,
             _ => 3,
         };
-        Unit {
+        let mut unit = Unit {
             id,
             name: name.to_string(),
             side,
@@ -245,8 +247,10 @@ impl Unit {
             },
             movement: kind.movement_allowance(),
             movement_allowance: kind.movement_allowance(),
-            fuel: fuel_capacity,
-            fuel_capacity,
+            fuel: 0,
+            fuel_capacity: 0,
+            // One rate point per TOE until the order of battle says otherwise.
+            fuel_rate: u16::from(strength),
             supply: SupplyStatus::InSupply,
             missions: 2,
             missions_allowance: 2,
@@ -262,7 +266,9 @@ impl Unit {
             aa,
             raw_off,
             raw_def,
-        }
+        };
+        unit.refill_tanks();
+        unit
     }
 
     fn scaled(value: u32, strength: u8, max_strength: u8) -> u32 {
@@ -280,6 +286,44 @@ impl Unit {
     }
 
     /// Effective raw close-assault defence strength at the current TOE (§4.46).
+    /// Fuel Points this counter burns per 5 CP at its surviving strength.
+    pub fn burn_rate(&self) -> u32 {
+        match self.kind {
+            UnitType::Air => 1,
+            _ => Self::scaled(u32::from(self.fuel_rate), self.strength, self.max_strength),
+        }
+    }
+
+    /// §49.13: fuel burned by a move of `cp`, per five CP or fraction.
+    pub fn fuel_for(&self, cp: u32) -> u32 {
+        self.burn_rate() * cp.div_ceil(5)
+    }
+
+    /// §49.14: CPA / 5 × consumption rate. Fuel over the new capacity is lost
+    /// with the vehicles that carried it.
+    pub fn sync_fuel(&mut self) {
+        self.fuel_capacity = match self.kind {
+            UnitType::Air => 8,
+            kind if kind.is_mobile() => self.fuel_for(u32::from(self.movement_allowance)),
+            _ => 0,
+        };
+        self.fuel = self.fuel.min(self.fuel_capacity);
+    }
+
+    pub fn refill_tanks(&mut self) {
+        self.sync_fuel();
+        self.fuel = self.fuel_capacity;
+    }
+
+    /// Install the order-of-battle rate on a freshly deployed counter.
+    pub fn with_fuel_rate(mut self, rate: u16) -> Self {
+        if rate > 0 {
+            self.fuel_rate = rate;
+        }
+        self.refill_tanks();
+        self
+    }
+
     pub fn current_raw_def(&self) -> u32 {
         Self::scaled(u32::from(self.raw_def), self.strength, self.max_strength)
     }

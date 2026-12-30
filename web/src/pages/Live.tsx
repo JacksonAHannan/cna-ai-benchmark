@@ -40,6 +40,7 @@ const ORDER_ICON: Record<OrderKind, string> = {
   truckOrder: 'M2 8H12V14H2ZM12 10H16L18 13V14H12ZM5 17A1.5 1.5 0 1 0 8 17A1.5 1.5 0 1 0 5 17ZM13 17A1.5 1.5 0 1 0 16 17A1.5 1.5 0 1 0 13 17Z',
   buildDump: 'M3 17V8L10 3L17 8V17ZM7 17V11H13V17',
   stockDump: 'M3 6H17V18H3ZM3 6L10 2L17 6M8 11H12M10 9V13',
+  convoyOrder: 'M2 12H18L15 17H5ZM6 12V7H14V12M10 7V3',
   pass: 'M7 4V16M13 4V16',
   endTurn: 'M4 10L8 14L16 5',
 };
@@ -858,7 +859,7 @@ function LogPanel({ campaign, week, onPick, onClose }: { campaign: Campaign; wee
       <div className="log-row muted">Next week's Allied truck order: {truckOrder('Allied')}</div>
       {weekDumps.map((dump) => (
         <div key={`${dump.side}:${dump.hex.q},${dump.hex.r}`} className="log-row muted">
-          {dump.side} forward dump at {whereabouts(campaign, dump.hex)}: {plural(dump.stock, 'supply point')}
+          {dump.side} forward dump at {whereabouts(campaign, dump.hex)}: {plural(dump.stock, 'supply point')}, {plural(dump.fuel, 'fuel point')}
         </div>
       ))}
       {upkeep.map(([title, text]) => (

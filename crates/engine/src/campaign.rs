@@ -49,6 +49,8 @@ pub struct ObSplit {
     pub aa: u8,
     pub raw_off: u16,
     pub raw_def: u16,
+    #[serde(default)]
+    pub fuel_rate: u16,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -388,6 +390,7 @@ impl GameState {
                 }
                 if self.is_forward_dump(hex) {
                     let stock = self.depot_stock.remove(&hex).unwrap_or(0);
+                    self.fuel_stock.remove(&hex);
                     self.forward_dumps.remove(&hex);
                     self.depot_damage.remove(&hex);
                     self.log.push(Event::DumpLost {
@@ -890,6 +893,7 @@ mod tests {
             aa: 0,
             raw_off: 4,
             raw_def: 8,
+            fuel_rate: 0,
             row,
             col,
         };
