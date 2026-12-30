@@ -36,9 +36,9 @@ must be brought in line with this file.
   `Commonwealth`, `German`, `Italian`), Type (`Armor`, `Motorized`, `Infantry`, `Artillery`, `Air`),
   Strength (steps), movement allowance, fuel capacity (mobile units), and water demand.
 - **Strength** / **Step**: a unit's combat power / remaining step losses.
-- **Supply Status**: `InSupply` (listed in the side's **Supply Order** and reachable from a stocked
-  friendly Depot, by road or truck) vs `OutOfSupply`. Units not listed in the standing order go short;
-  supply is recomputed each Supply phase and gates movement rate and attrition.
+- **Supply Status**: `InSupply` when a unit's week of stores and water arrived (or an oasis or well
+  provides them), else `OutOfSupply`. Units not listed in the standing order go short. Missing ammo alone
+  stops a unit fighting but leaves it in supply.
 - **Supply Order**: a side's standing priority list of unit ids (`Action::SupplyOrder`), highest first.
   It lasts until replaced; unlisted units go short with a reported reason (`noOrder`, `noStock`,
   `noTrucks`, `outOfReach`). Depot stock is spent in priority order; truck points are spent where
@@ -52,14 +52,13 @@ must be brought in line with this file.
   an enemy ground unit overrunning the hex destroys the dump and its stock, reported as a loss in events,
   the observation, live view and digest.
 - **Fuel**: counted in **Fuel Points** (1/8 ton), a stock apart from other supply, held in vehicle tanks, depots and dumps. A move burns the unit's **fuel rate** per 5 movement points; **Evaporation** reduces tanks each turn.
-- **Water**: supply abstracted as water; **Italian** infantry carry a higher water demand to reflect the
+- **Ammo**, **Stores**, **Water**: with **Fuel**, the four commodities, each its own stock. A unit carries ammo to fire once; infantry without stores waste away; water comes from **Wells** and is drunk each **Operations Stage**. Axis convoys carry ammo, fuel and stores as the **Convoy Order** sets.
   *pasta rule*.
 
 ## Rules concepts
 
 - **Evaporation**: per-turn percentage loss of fuel — **6%** baseline, **9% for British and Commonwealth units** through August 1941, rounded down (original §49.3; see `docs/cna-rules.md`).
-- **Pasta Rule**: Italian units require extra water (an increased supply demand) before they may move or
-  fight at full strength.
+- **Pasta Rule**: each Italian battalion wants one extra Water Point with its weekly stores (§52.6).
 - **Supply Line**: a traced path from a unit to a friendly Depot over `Road`/`Coast` hexes; determines
   Supply Status.
 - **CRT** (Combat Results Table): odds-ratio combat resolution. Deterministic given the game seed.

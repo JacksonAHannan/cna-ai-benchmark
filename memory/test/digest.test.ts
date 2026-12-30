@@ -14,7 +14,7 @@ const events: DigestEvent[] = [
   { type: 'evaporation', turn: 7, side: 'Axis', amount: 9, rate_percent: 6 },
   { type: 'evaporation', turn: 7, side: 'Allied', amount: 14, rate_percent: 9 },
   { type: 'supply', turn: 7, side: 'Axis', name: 'Pavia', status: 'outOfSupply', reason: 'noOrder', demand: 4 },
-  { type: 'supplyCost', turn: 7, side: 'Axis', name: 'Pavia', water_lost: 1, strength_lost: 1 },
+  { type: 'supplyCost', turn: 7, side: 'Axis', name: 'Pavia', strength_lost: 1 },
   { type: 'supply', turn: 7, side: 'Allied', name: '7th Armoured', status: 'inSupply', by_truck: true },
   { type: 'elimination', turn: 7, name: 'WDF 7th Medium Arty' },
   { type: 'dumpLost', turn: 7, side: 'Axis', by: 'Allied', stock: 12 },
@@ -33,7 +33,6 @@ test('a digest keeps the numbers a summary would round away', () => {
   assert.deepEqual(digest.outOfSupply, { Axis: 1 });
   assert.deepEqual(digest.shortageReasons, { noOrder: 1 });
   assert.deepEqual(digest.shortageUnits, ['Pavia (noOrder)']);
-  assert.equal(digest.supplyWaterLost, 1);
   assert.equal(digest.supplyStrengthLost, 1);
   assert.equal(digest.trucksUsed, 1);
   assert.equal(digest.dumpsLost, 1);
@@ -51,7 +50,7 @@ test('the rendered line is readable and quotable', () => {
   assert.match(line, /out of supply 1 \(Axis 1\) unit-reports/);
   assert.match(line, /shortage reasons 1 \(noOrder 1\) unit-reports/);
   assert.match(line, /shortages Pavia \(noOrder\)/);
-  assert.match(line, /supply cost water 1 strength 1/);
+  assert.match(line, /supply cost strength 1/);
   assert.match(line, /trucks used 1/);
   assert.match(line, /forward dumps lost 1 \(supply 12\)/);
   assert.match(line, /eliminated WDF 7th Medium Arty/);

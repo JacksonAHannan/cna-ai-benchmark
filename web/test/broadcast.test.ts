@@ -202,7 +202,7 @@ test('supply attrition losses come off the strength the scoreboard prints', () =
     decisions: [],
     events: [
       { type: 'supply', turn: 1, side: 'Allied', unit: 1, name: 'Allied', status: 'outOfSupply', reason: 'noOrder', demand: 5 },
-      { type: 'supplyCost', turn: 1, side: 'Allied', unit: 1, name: 'Allied', water_lost: 1, strength_lost: 1 },
+      { type: 'supplyCost', turn: 1, side: 'Allied', unit: 1, name: 'Allied', strength_lost: 1 },
     ],
   };
   const week = buildStory(attrition, scene()).weeks[0];

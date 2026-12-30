@@ -389,8 +389,7 @@ impl GameState {
                     continue;
                 }
                 if self.is_forward_dump(hex) {
-                    let stock = self.depot_stock.remove(&hex).unwrap_or(0);
-                    self.fuel_stock.remove(&hex);
+                    let stock = self.depot_stock.remove(&hex).unwrap_or_default();
                     self.forward_dumps.remove(&hex);
                     self.depot_damage.remove(&hex);
                     self.log.push(Event::DumpLost {
@@ -836,10 +835,10 @@ mod tests {
             free,
             crate::state::ForwardDump {
                 side: Side::Axis,
-                capacity: 8_500,
+                capacity: crate::supply::Stock::from_fn(|_| 1_000),
             },
         );
-        state.depot_stock.insert(free, 50);
+        state.depot_stock.insert(free, crate::supply::Stock::from_fn(|_| 50));
         assert_eq!(
             state.automatic_victory().unwrap().winner,
             Some(Side::Allied),
@@ -894,6 +893,10 @@ mod tests {
             raw_off: 4,
             raw_def: 8,
             fuel_rate: 0,
+            ammo_rate: 0,
+            infantry_toe: 0,
+            battalions: 0,
+            hq_toe: 0,
             row,
             col,
         };
@@ -937,6 +940,12 @@ mod tests {
         state.turn = 2;
         state.supply_orders.insert(Side::Allied, vec![allied]);
         state.supply_orders.insert(Side::Axis, vec![axis]);
+        // Nothing sails for the Axis without an order.
+        state.convoy_mix = Some(crate::supply::ConvoyMix {
+            ammo_percent: 0,
+            fuel_percent: 0,
+            stores_percent: 100,
+        });
         state.begin_week();
         assert_eq!(state.depot_owner(port), Some(Side::Axis));
         assert_eq!(state.units[&allied].supply, SupplyStatus::OutOfSupply);
@@ -955,7 +964,10 @@ mod tests {
         state.replenish_depots();
         assert_eq!(
             state.depot_stock.get(&port),
-            Some(&100),
+            Some(&crate::supply::Stock {
+                water: 0,
+                ..crate::supply::Stock::from_fn(|r| r.points_in(100))
+            }),
             "an Allied port is stocked to its full capacity"
         );
         state.begin_week();
@@ -970,10 +982,18 @@ mod tests {
         state.units.get_mut(&allied).unwrap().hex = Some(Hex::from_offset(2, 3));
         state.capture_depots();
         assert_eq!(state.depot_owner(port), Some(Side::Axis));
+        let mix = crate::supply::ConvoyMix {
+            ammo_percent: 0,
+            fuel_percent: 0,
+            stores_percent: 100,
+        };
+        state.convoy_mix = Some(mix);
+        state.axis_convoy_tons = 80;
+        state.depot_stock.clear();
         state.replenish_depots();
         assert_eq!(
             state.depot_stock.get(&port),
-            Some(&state.axis_convoy),
+            Some(&mix.load(80)),
             "an Axis port draws its share of the convoy tonnage",
         );
         state.begin_week();

@@ -2,6 +2,7 @@
 //! a starved unit runs dry, and a dry vehicle cannot move at all. The opening
 //! week deploys with full stocks; later weeks depend on the side's supply order.
 
+use cna_engine::supply::{ConvoyMix, Resource, Stock};
 use cna_engine::action::Action;
 use cna_engine::fog::Observation;
 use cna_engine::unit::SupplyStatus;
@@ -97,13 +98,13 @@ fn dry_infantry_may_still_move_but_a_dry_vehicle_may_not() {
     let unit = entry.unit;
 
     for u in state.units.values_mut() {
-        u.water = 0;
+        u.dry = true;
     }
 
     let mut probe = GameState::new(compass_scenario(), 3);
     probe.active = Side::Axis;
     for u in probe.units.values_mut() {
-        u.water = 0;
+        u.dry = true;
     }
     let opt = entry.options[0].clone();
     let act = Action::Move {
@@ -365,7 +366,8 @@ fn build_and_stock_a_forward_dump_then_lose_it_when_overrun() {
         .iter()
         .find(|d| d.hex == depot)
         .expect("source depot in observation")
-        .stock;
+        .stock
+        .stores;
     assert!(source_stock >= 20, "compass depots start stocked");
 
     state
@@ -379,8 +381,8 @@ fn build_and_stock_a_forward_dump_then_lose_it_when_overrun() {
         .find(|d| d.hex == dump_hex)
         .expect("forward dump in the observation");
     assert!(dump.forward);
-    assert_eq!(dump.stock, 0);
-    assert!(dump.capacity > 0);
+    assert_eq!(dump.stock, Stock::default());
+    assert!(dump.capacity.stores > 0);
     assert!(obs.depots.iter().any(|d| d.hex == dump_hex && d.forward));
 
     state
@@ -390,7 +392,7 @@ fn build_and_stock_a_forward_dump_then_lose_it_when_overrun() {
                 from: depot,
                 to: dump_hex,
                 points: 12,
-                fuel: false,
+                resource: Resource::Stores,
             },
         )
         .expect("stock moves from an owned depot into the dump");
@@ -401,7 +403,8 @@ fn build_and_stock_a_forward_dump_then_lose_it_when_overrun() {
             .iter()
             .find(|d| d.hex == dump_hex)
             .unwrap()
-            .stock,
+            .stock
+            .stores,
         12
     );
     assert_eq!(
@@ -410,7 +413,8 @@ fn build_and_stock_a_forward_dump_then_lose_it_when_overrun() {
             .iter()
             .find(|d| d.hex == depot)
             .unwrap()
-            .stock,
+            .stock
+            .stores,
         source_stock - 12
     );
 
@@ -456,7 +460,7 @@ fn build_and_stock_a_forward_dump_then_lose_it_when_overrun() {
             side: Side::Allied,
             by: Side::Axis,
             hex,
-            stock: 12,
+            stock: Stock { stores: 12, .. },
             ..
         } if *hex == dump_hex
     )));
@@ -551,7 +555,7 @@ fn forward_dump_actions_validate_targets_and_stock() {
                 from: depot,
                 to: dump_hex,
                 points: 0,
-                fuel: false,
+                resource: Resource::Stores,
             },
         )
         .unwrap_err();
@@ -563,7 +567,7 @@ fn forward_dump_actions_validate_targets_and_stock() {
                 from: depot,
                 to: depot,
                 points: 5,
-                fuel: false,
+                resource: Resource::Stores,
             },
         )
         .unwrap_err();
@@ -576,7 +580,7 @@ fn forward_dump_actions_validate_targets_and_stock() {
                 from: depot,
                 to: other_depot,
                 points: 5,
-                fuel: false,
+                resource: Resource::Stores,
             },
         )
         .unwrap_err();
@@ -590,9 +594,10 @@ fn forward_dump_actions_validate_targets_and_stock() {
         .iter()
         .find(|d| d.hex == dump_hex)
         .unwrap()
-        .capacity;
+        .capacity
+        .stores;
     if let Some(far_depot) = obs.supply.depots.iter().find(|d| {
-        !d.forward && d.stock > 0 && cp_from_depot(&state, d.hex, dump_hex) > 60
+        !d.forward && d.stock.stores > 0 && cp_from_depot(&state, d.hex, dump_hex) > 60
     }) {
         let error = state
             .apply(
@@ -601,7 +606,7 @@ fn forward_dump_actions_validate_targets_and_stock() {
                     from: far_depot.hex,
                     to: dump_hex,
                     points: 1,
-                    fuel: false,
+                    resource: Resource::Stores,
                 },
             )
             .unwrap_err();
@@ -614,8 +619,8 @@ fn forward_dump_actions_validate_targets_and_stock() {
         .supply
         .depots
         .iter()
-        .filter(|d| !d.forward && d.stock > dump_capacity)
-        .max_by_key(|d| d.stock)
+        .filter(|d| !d.forward && d.stock.stores > dump_capacity)
+        .max_by_key(|d| d.stock.stores)
     {
         let error = state
             .apply(
@@ -624,12 +629,12 @@ fn forward_dump_actions_validate_targets_and_stock() {
                     from: huge.hex,
                     to: dump_hex,
                     points: dump_capacity + 1,
-                    fuel: false,
+                    resource: Resource::Stores,
                 },
             )
             .unwrap_err();
         assert_eq!(error.code, ActionErrorKind::InvalidDump);
-        assert!(error.message.contains("supply points"), "{}", error.message);
+        assert!(error.message.contains("stores points"), "{}", error.message);
     }
 
     // Stock moved into the dump survives the weekly replenishment and feeds a unit on it.
@@ -638,14 +643,27 @@ fn forward_dump_actions_validate_targets_and_stock() {
         .copied()
         .min_by_key(|&hex| cp_from_depot(&state, hex, dump_hex))
         .expect("a nearby owned depot");
+    // A week's stores for the builder, at four a TOE point.
+    let ration = state.units[&builder].stores_draw();
     state
         .apply(
             side,
             &Action::StockDump {
                 from: source,
                 to: dump_hex,
-                points: 12,
-                fuel: false,
+                points: ration,
+                resource: Resource::Stores,
+            },
+        )
+        .unwrap();
+    state
+        .apply(
+            side,
+            &Action::StockDump {
+                from: source,
+                to: dump_hex,
+                points: state.units[&builder].stage_water(true) * 3,
+                resource: Resource::Water,
             },
         )
         .unwrap();
@@ -665,33 +683,58 @@ fn forward_dump_actions_validate_targets_and_stock() {
         .iter()
         .find(|d| d.hex == dump_hex)
         .expect("dump survives replenishment");
-    assert!(dump.stock < 12, "the unit drew supply from the dump");
+    assert!(dump.stock.stores < ration, "the unit drew supply from the dump");
     assert_eq!(state.units[&builder].supply, SupplyStatus::InSupply);
 }
 
 #[test]
-fn the_axis_fuel_share_is_an_axis_only_standing_order() {
+fn the_convoy_mix_is_an_axis_only_standing_order() {
     let mut state = GameState::new(compass_scenario(), 3);
-    let order = Action::ConvoyOrder { fuel_percent: 70 };
+    let mix = ConvoyMix {
+        ammo_percent: 10,
+        fuel_percent: 70,
+        stores_percent: 20,
+    };
+    let order = Action::ConvoyOrder { mix };
     state.active = Side::Allied;
     assert!(state.apply(Side::Allied, &order).is_err());
     state.active = Side::Axis;
+    let short = ConvoyMix { stores_percent: 19, ..mix };
     assert!(state
-        .apply(Side::Axis, &Action::ConvoyOrder { fuel_percent: 101 })
+        .apply(Side::Axis, &Action::ConvoyOrder { mix: short })
         .is_err());
-    state.apply(Side::Axis, &order).expect("a legal fuel share");
-    assert_eq!(
-        state.observation(Side::Axis).supply.convoy_fuel_percent,
-        Some(70)
-    );
-    assert_eq!(state.observation(Side::Allied).supply.convoy_fuel_percent, None);
+    state.apply(Side::Axis, &order).expect("a legal mix");
+    assert_eq!(state.observation(Side::Axis).supply.convoy_mix, Some(mix));
+    assert_eq!(state.observation(Side::Allied).supply.convoy_mix, None);
 }
 
 #[test]
-fn depots_hold_fuel_apart_from_other_supplies() {
-    let state = GameState::new(compass_scenario(), 3);
-    for side in [Side::Allied, Side::Axis] {
-        let depots = state.observation(side).supply.depots;
-        assert!(depots.iter().any(|d| d.fuel > 0), "{side:?} has no fuel");
+fn depots_hold_the_four_commodities_apart() {
+    let mut state = GameState::new(compass_scenario(), 3);
+    // Before its first convoy the Axis has only what its wells give.
+    for d in state.observation(Side::Axis).supply.depots {
+        assert_eq!((d.stock.ammo, d.stock.fuel, d.stock.stores), (0, 0, 0));
+    }
+    let allied = state.observation(Side::Allied).supply.depots;
+    for resource in Resource::ALL {
+        assert!(
+            allied.iter().any(|d| d.stock[resource] > 0),
+            "no {resource}"
+        );
+    }
+    state.active = Side::Axis;
+    let mix = ConvoyMix {
+        ammo_percent: 30,
+        fuel_percent: 30,
+        stores_percent: 40,
+    };
+    state.apply(Side::Axis, &Action::ConvoyOrder { mix }).unwrap();
+    while state.turn == 1 {
+        let active = state.active;
+        state.apply(active, &Action::EndTurn).unwrap();
+    }
+    let axis = state.observation(Side::Axis).supply.depots;
+    for resource in Resource::ALL {
+        assert!(axis.iter().any(|d| d.stock[resource] > 0), "no {resource}");
     }
 }

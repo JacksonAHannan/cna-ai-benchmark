@@ -4,6 +4,7 @@ use crate::events::Event;
 use crate::map::{Hex, Terrain};
 use crate::side::Side;
 use crate::state::{GameState, SupplyShortage};
+use crate::supply::{ConvoyMix, Resource, Stock};
 use crate::unit::{SupplyShortageReason, Unit, UnitId, UnitType};
 use serde::{Deserialize, Serialize};
 
@@ -74,9 +75,9 @@ pub struct SupplyView {
     /// Points left in this week's pool after the supply phase.
     pub trucks_free: u32,
     pub trucks_weekly: u32,
-    /// Axis only: standing convoy fuel share, percent of tonnage.
+    /// Axis only: the standing convoy order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub convoy_fuel_percent: Option<u8>,
+    pub convoy_mix: Option<ConvoyMix>,
     pub depots: Vec<DepotStockView>,
     /// Units that will go short next week under the current orders.
     pub shortages_next_week: Vec<SupplyShortageView>,
@@ -91,13 +92,13 @@ pub struct SupplyView {
 pub struct DepotStockView {
     pub hex: Hex,
     pub name: String,
-    pub stock: u32,
-    pub capacity: u32,
-    /// Fuel Points held, and the most this depot may hold.
-    #[serde(default)]
-    pub fuel: u32,
-    #[serde(default)]
-    pub fuel_capacity: u32,
+    pub stock: Stock,
+    /// The most this depot may hold of each commodity.
+    pub capacity: Stock,
+    /// Commonwealth ports: tons still movable through the port this Game-Turn,
+    /// shared by ammo, fuel and stores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tonnage_left: Option<u32>,
     /// True for a player-built forward supply dump rather than a printed port.
     #[serde(default, skip_serializing_if = "is_false")]
     pub forward: bool,
@@ -127,7 +128,7 @@ pub struct SupplyShortageView {
     pub reason: SupplyShortageReason,
     pub demand: u32,
     #[serde(default)]
-    pub water_lost: u32,
+    pub missing: Vec<Resource>,
     #[serde(default)]
     pub strength_lost: u32,
 }
@@ -139,7 +140,7 @@ impl From<SupplyShortage> for SupplyShortageView {
             name: shortage.name,
             reason: shortage.reason,
             demand: shortage.demand,
-            water_lost: shortage.water_lost,
+            missing: shortage.missing,
             strength_lost: shortage.strength_lost,
         }
     }
@@ -483,10 +484,9 @@ impl GameState {
                 Some(DepotStockView {
                     hex,
                     name,
-                    stock: self.depot_stock.get(&hex).copied().unwrap_or(0),
-                    capacity: self.depot_limit(hex),
-                    fuel: self.fuel_stock.get(&hex).copied().unwrap_or(0),
-                    fuel_capacity: self.fuel_limit(hex),
+                    stock: Stock::from_fn(|r| self.available(hex, r)),
+                    tonnage_left: self.port_tonnage.get(&hex).map(|t| (t / 24) as u32),
+                    capacity: self.stock_limit(hex),
                     forward: self.is_forward_dump(hex),
                 })
             })
@@ -519,7 +519,7 @@ impl GameState {
             trucks_assigned,
             trucks_free: self.trucks.get(&side).copied().unwrap_or(0),
             trucks_weekly: self.truck_pool_for(side),
-            convoy_fuel_percent: (side == Side::Axis).then_some(self.fuel_percent),
+            convoy_mix: self.convoy_mix.filter(|_| side == Side::Axis),
             depots,
             shortages_next_week: self
                 .supply_forecast(side)
@@ -635,7 +635,7 @@ impl GameState {
             return Some(vec![start]);
         }
         let mobile = u.kind.is_mobile();
-        if u.movement == 0 || (mobile && u.water == 0) {
+        if u.movement == 0 || (mobile && u.dry) {
             return None;
         }
         let budget = u.movement as u32;
@@ -834,7 +834,7 @@ impl GameState {
         // Vehicles need water to move (§52.4); infantry can march dry. Fuel only
         // applies to vehicles - an infantry unit with zero fuel can still walk.
         let mobile = unit.kind.is_mobile();
-        if budget == 0 || unit.contact || (mobile && unit.water == 0) {
+        if budget == 0 || unit.contact || (mobile && unit.dry) {
             return Vec::new();
         }
         let motorized = unit.kind.is_mobile();

@@ -13,7 +13,8 @@
 // are joined per week, so the scoreboard and the commentary are the same cut of
 // the same game the map is drawing.
 
-import type { DepotView, Event, GameMap, Hex, Side, TruckAssignment, Unit } from './types';
+import { emptyStock } from './types.ts';
+import type { DepotView, Event, GameMap, Hex, Resource, Side, SupplyStock, TruckAssignment, Unit } from './types';
 
 /** The engine's error codes, in the words a viewer needs. */
 export const REFUSAL_REASONS: Record<string, string> = {
@@ -80,10 +81,12 @@ export interface RecordAction {
   units?: number[];
   /** `truckOrder`: standing points assigned to formations or depot routes. */
   assignments?: TruckAssignment[];
-  /** `convoyOrder`: share of Axis convoy tonnage loaded as fuel. */
+  /** `convoyOrder`: share of Axis convoy tonnage loaded with each commodity. */
+  ammoPercent?: number;
   fuelPercent?: number;
-  /** `stockDump`: source depot, target dump and points moved (fuel or general). */
-  fuel?: boolean;
+  storesPercent?: number;
+  /** `stockDump`: source depot, target dump and points moved of one commodity. */
+  resource?: Resource;
   from?: Hex;
   to?: Hex;
   points?: number;
@@ -504,8 +507,7 @@ export interface WeekLoss {
 export interface Dump {
   hex: Hex;
   side: Side;
-  stock: number;
-  fuel: number;
+  stock: SupplyStock;
 }
 
 export interface Week {
@@ -573,17 +575,15 @@ export function buildStory(record: RecordFile, scene: Scene): Story {
         truckOrders[event.side] = [...event.assignments];
       }
       if (event.type === 'dumpBuilt' && event.hex && event.side) {
-        dumps.set(dumpKey(event.hex), { hex: event.hex, side: event.side, stock: event.stock ?? 0, fuel: 0 });
-      } else if (event.type === 'dumpStocked' && event.to && event.side) {
+        dumps.set(dumpKey(event.hex), { hex: event.hex, side: event.side, stock: emptyStock() });
+      } else if (event.type === 'dumpStocked' && event.to && event.resource) {
         const dump = dumps.get(dumpKey(event.to));
-        if (dump && event.fuel) dump.fuel = event.stock ?? 0;
-        else if (dump) dump.stock = event.stock ?? 0;
+        if (dump && typeof event.stock === 'number') {
+          dump.stock = { ...dump.stock, [event.resource]: event.stock };
+        }
       } else if (event.type === 'dumpStock' && event.hex) {
         const dump = dumps.get(dumpKey(event.hex));
-        if (dump) {
-          dump.stock = event.stock ?? 0;
-          dump.fuel = event.fuel_stock ?? 0;
-        }
+        if (dump && typeof event.stock === 'object') dump.stock = event.stock;
       } else if (event.type === 'dumpLost' && event.hex) {
         dumps.delete(dumpKey(event.hex));
       }

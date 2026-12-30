@@ -13,6 +13,11 @@
  * without its cost cannot be re-examined.
  */
 
+/** Supply points of every commodity together; older records hold one number. */
+export function stockTotal(stock: number | Record<string, number> | undefined): number {
+  return typeof stock === 'object' ? Object.values(stock).reduce((sum, n) => sum + n, 0) : stock ?? 0;
+}
+
 export interface DigestEvent {
   type: string;
   turn?: number;
@@ -25,9 +30,10 @@ export interface DigestEvent {
   reason?: string;
   demand?: number;
   by_truck?: boolean;
-  water_lost?: number;
   strength_lost?: number;
-  stock?: number;
+  /** `dumpStocked`: points of `resource`. `dumpStock`, `dumpLost`: every commodity. */
+  stock?: number | Record<string, number>;
+  resource?: string;
   by?: string;
   units?: number[];
   amount?: number;
@@ -50,7 +56,6 @@ export interface TurnDigest {
   outOfSupply: Record<string, number>;
   shortageReasons: Record<string, number>;
   shortageUnits: string[];
-  supplyWaterLost: number;
   supplyStrengthLost: number;
   trucksUsed: number;
   dumpsLost: number;
@@ -73,7 +78,6 @@ export function digestTurn(events: DigestEvent[], turn: number): TurnDigest {
     outOfSupply: {},
     shortageReasons: {},
     shortageUnits: [],
-    supplyWaterLost: 0,
     supplyStrengthLost: 0,
     trucksUsed: 0,
     dumpsLost: 0,
@@ -115,12 +119,11 @@ export function digestTurn(events: DigestEvent[], turn: number): TurnDigest {
         }
         break;
       case 'supplyCost':
-        digest.supplyWaterLost += event.water_lost ?? 0;
         digest.supplyStrengthLost += event.strength_lost ?? 0;
         break;
       case 'dumpLost':
         digest.dumpsLost += 1;
-        digest.dumpSupplyLost += event.stock ?? 0;
+        digest.dumpSupplyLost += stockTotal(event.stock);
         break;
       case 'pasta':
         digest.pastaDraws += 1;
@@ -165,8 +168,8 @@ export function renderDigest(digest: TurnDigest): string {
     parts.push(`shortage reasons ${list(digest.shortageReasons, shortageReasons, 'unit-reports')}`);
     if (digest.shortageUnits.length > 0) parts.push(`shortages ${digest.shortageUnits.join(', ')}`);
   }
-  if (digest.supplyWaterLost > 0 || digest.supplyStrengthLost > 0) {
-    parts.push(`supply cost water ${digest.supplyWaterLost} strength ${digest.supplyStrengthLost}`);
+  if (digest.supplyStrengthLost > 0) {
+    parts.push(`supply cost strength ${digest.supplyStrengthLost}`);
   }
   if (digest.trucksUsed > 0) parts.push(`trucks used ${digest.trucksUsed}`);
   if (digest.dumpsLost > 0) parts.push(`forward dumps lost ${digest.dumpsLost} (supply ${digest.dumpSupplyLost})`);

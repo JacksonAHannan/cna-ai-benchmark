@@ -19,18 +19,6 @@ impl UnitType {
     pub fn is_mobile(self) -> bool {
         matches!(self, UnitType::Armor | UnitType::Motorized)
     }
-
-    /// Base supply draw per turn (before the Italian pasta surcharge).
-    pub fn supply_draw(self) -> u32 {
-        match self {
-            UnitType::Infantry => 1,
-            UnitType::Artillery => 2,
-            UnitType::Motorized => 2,
-            UnitType::Armor => 3,
-            UnitType::Air => 2,
-        }
-    }
-
     /// Movement allowance in CP per turn (research §6; tanks ~25, infantry ~10).
     pub fn movement_allowance(self) -> u8 {
         match self {
@@ -137,14 +125,34 @@ pub struct Unit {
     /// Air units: sorties remaining this turn.
     pub missions: u8,
     pub missions_allowance: u8,
-    /// Ammunition points: refilled when in supply, consumed per attack. No ammo
-    /// means the unit cannot attack.
-    pub ammo: u8,
-    pub ammo_capacity: u8,
-    /// Water points: refilled when in supply, consumed per turn (Italian +1 for
-    /// pasta). Waterless units cannot move or attack, and defend at half strength.
-    pub water: u8,
-    pub water_capacity: u8,
+    /// Ammunition Points carried. A unit carries enough to fire once (§50.17).
+    pub ammo: u16,
+    /// What firing once takes now (§50.14).
+    pub ammo_capacity: u16,
+    /// Ammunition to fire the whole counter once at full strength.
+    #[serde(default)]
+    pub ammo_rate: u16,
+    /// TOE points of infantry type: the only ones lost to lack of stores or
+    /// water (§51.22, §52.53).
+    #[serde(default)]
+    pub infantry_toe: u8,
+    /// Infantry battalions and companies (§52.41, §52.6).
+    #[serde(default)]
+    pub battalions: u8,
+    /// HQ and engineer TOE points, which use one Stores Point each (§51.13).
+    #[serde(default)]
+    pub hq_toe: u8,
+    /// Water Points carried.
+    pub water: u32,
+    /// Without water this Operations Stage (§52.5).
+    #[serde(default)]
+    pub dry: bool,
+    /// Consecutive Operations Stages without water.
+    #[serde(default)]
+    pub dry_stages: u8,
+    /// Consecutive Game-Turns without stores.
+    #[serde(default)]
+    pub weeks_without_stores: u8,
     /// `None` once eliminated (or not yet deployed).
     pub hex: Option<Hex>,
     pub has_attacked: bool,
@@ -228,11 +236,12 @@ impl Unit {
         raw_def: u16,
         hex: Hex,
     ) -> Self {
-        let ammo_capacity = match kind {
-            UnitType::Air => 0,
-            UnitType::Artillery => 4,
-            _ => 3,
-        };
+        let air = kind == UnitType::Air;
+        let ammo_per_toe = if kind == UnitType::Artillery { 4 } else { 2 };
+        let ammo_rate = if air { 0 } else { u16::from(strength) * ammo_per_toe };
+        // Without a roster row, an infantry counter is all infantry in one
+        // battalion.
+        let infantry = matches!(kind, UnitType::Infantry | UnitType::Motorized);
         let mut unit = Unit {
             id,
             name: name.to_string(),
@@ -254,10 +263,16 @@ impl Unit {
             supply: SupplyStatus::InSupply,
             missions: 2,
             missions_allowance: 2,
-            ammo: ammo_capacity,
-            ammo_capacity,
-            water: 2,
-            water_capacity: 2,
+            ammo: ammo_rate,
+            ammo_capacity: ammo_rate,
+            ammo_rate,
+            infantry_toe: if infantry { strength } else { 0 },
+            battalions: u8::from(infantry),
+            hq_toe: 0,
+            water: 0,
+            dry: false,
+            dry_stages: 0,
+            weeks_without_stores: 0,
             hex: Some(hex),
             has_attacked: false,
             organization,
@@ -268,6 +283,7 @@ impl Unit {
             raw_def,
         };
         unit.refill_tanks();
+        unit.fill_water();
         unit
     }
 
@@ -308,6 +324,8 @@ impl Unit {
             _ => 0,
         };
         self.fuel = self.fuel.min(self.fuel_capacity);
+        self.ammo_capacity = self.ammo_need();
+        self.ammo = self.ammo.min(self.ammo_capacity);
     }
 
     pub fn refill_tanks(&mut self) {
@@ -337,18 +355,71 @@ impl Unit {
         self.hex.is_none()
     }
 
-    /// Stores (food/misc) demand per turn.
-    pub fn stores_draw(&self) -> u32 {
-        self.kind.supply_draw()
+    fn surviving(&self, full: u8) -> u32 {
+        Self::scaled(u32::from(full), self.strength, self.max_strength)
     }
 
-    /// Water demand per turn. Italian troops need +1 to prepare pasta.
-    pub fn water_draw(&self) -> u32 {
-        if self.nationality.needs_pasta_water() {
-            2
-        } else {
-            1
+    /// Stores for one Game-Turn: four per TOE point, one for HQ and engineer
+    /// points (§51.11, §51.13).
+    pub fn stores_draw(&self) -> u32 {
+        if self.kind == UnitType::Air {
+            return 0;
         }
+        let hq = self.surviving(self.hq_toe).min(u32::from(self.strength));
+        (u32::from(self.strength) - hq) * 4 + hq
+    }
+
+    /// Infantry TOE points still in the counter.
+    pub fn infantry_points(&self) -> u8 {
+        self.surviving(self.infantry_toe).min(u32::from(self.strength)) as u8
+    }
+
+    /// Water for one Operations Stage: one per infantry battalion, and one per
+    /// other TOE point if the unit uses any CPA (§52.41, §52.42).
+    pub fn stage_water(&self, moving: bool) -> u32 {
+        if self.kind == UnitType::Air {
+            return 0;
+        }
+        let battalions = if self.infantry_points() > 0 {
+            self.surviving(self.battalions).max(u32::from(self.battalions.min(1)))
+        } else {
+            0
+        };
+        let vehicles = u32::from(self.strength - self.infantry_points());
+        battalions + if moving { vehicles } else { 0 }
+    }
+
+    /// The Italian battalions' extra point when stores are handed out (§52.6).
+    pub fn pasta_water(&self) -> u32 {
+        if self.nationality.needs_pasta_water() && self.infantry_points() > 0 {
+            self.surviving(self.battalions)
+        } else {
+            0
+        }
+    }
+
+    /// Set the order-of-battle make-up of a counter.
+    pub fn with_make_up(mut self, ammo_rate: u16, infantry_toe: u8, battalions: u8, hq_toe: u8) -> Self {
+        if ammo_rate > 0 {
+            self.ammo_rate = ammo_rate;
+            self.infantry_toe = infantry_toe;
+            self.battalions = battalions;
+            self.hq_toe = hq_toe;
+            self.ammo_capacity = self.ammo_need();
+            self.ammo = self.ammo_capacity;
+            self.fill_water();
+        }
+        self
+    }
+
+    /// A week's water, carried on deployment.
+    fn fill_water(&mut self) {
+        self.water = self.stage_water(true) * 3 + self.pasta_water();
+    }
+
+    /// Ammunition to fire once at the surviving strength.
+    pub fn ammo_need(&self) -> u16 {
+        Self::scaled(u32::from(self.ammo_rate), self.strength, self.max_strength) as u16
     }
 }
 

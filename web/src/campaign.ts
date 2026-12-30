@@ -377,13 +377,13 @@ function orderText(campaign: Campaign, action: RecordAction, names: Map<number, 
         : 'Cleared the truck order (no trucks assigned)';
     }
     case 'convoyOrder':
-      return `Loads coming convoys with ${action.fuelPercent ?? 0}% fuel`;
+      return `Loads coming convoys with ${action.ammoPercent ?? 0}% ammo, ${action.fuelPercent ?? 0}% fuel and ${action.storesPercent ?? 0}% stores`;
     case 'buildDump':
       return `${name ?? 'A unit'} builds a forward supply dump`;
     case 'stockDump': {
       const from = action.from ? whereabouts(campaign, action.from) : 'a depot';
       const to = action.to ? whereabouts(campaign, action.to) : 'a forward dump';
-      return `Stocks the forward dump at ${to}: ${action.points ?? 0} ${action.fuel ? 'fuel' : 'supply'} points from ${from}`;
+      return `Stocks the forward dump at ${to}: ${action.points ?? 0} ${action.resource ?? 'stores'} points from ${from}`;
     }
     case 'airRecon':
       return `${name} scouts ${target ?? 'ahead'}`;
@@ -441,12 +441,12 @@ export interface ShortageRow {
   name: string;
   reason: string;
   demand: number;
-  waterLost: number;
   strengthLost: number;
 }
 
 export interface DumpLossRow {
   name: string;
+  /** Supply points of every commodity together. */
   stock: number;
   by: Side | null;
 }
@@ -478,7 +478,6 @@ export function weekUpkeep(campaign: Campaign, week: number): Upkeep {
         name: event.name ?? 'A unit',
         reason: supplyReasonText(event.reason),
         demand: event.demand ?? 0,
-        waterLost: 0,
         strengthLost: 0,
       });
     } else if (event.type === 'supplyCost') {
@@ -487,10 +486,8 @@ export function weekUpkeep(campaign: Campaign, week: number): Upkeep {
         name: event.name ?? 'A unit',
         reason: 'no supply',
         demand: 0,
-        waterLost: 0,
         strengthLost: 0,
       };
-      row.waterLost = event.water_lost ?? 0;
       row.strengthLost = event.strength_lost ?? 0;
       shortages.set(key, row);
     }
@@ -507,7 +504,9 @@ export function weekUpkeep(campaign: Campaign, week: number): Upkeep {
       .filter((e) => e.type === 'dumpLost' && e.hex)
       .map((e) => ({
         name: whereabouts(campaign, e.hex!),
-        stock: e.stock ?? 0,
+        stock: typeof e.stock === 'object'
+          ? e.stock.ammo + e.stock.fuel + e.stock.stores + e.stock.water
+          : e.stock ?? 0,
         by: e.by ?? null,
       })),
     convoy: events.filter((e) => e.type === 'convoy').reduce((sum, e) => sum + (e.tons ?? 0), 0),

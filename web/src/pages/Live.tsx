@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent } from 'react';
 import type { SeatUsage, Side, ThoughtPart, Unit } from '../types';
+import { describeStock } from '../types.ts';
 import { SIDES, describeTruckOrder, heldArea, markedPoints, weekOrders, weekStory, weekUpkeep, whereabouts, worldX, worldY } from '../campaign.ts';
 import type { Campaign, FrameUnit } from '../campaign.ts';
 import { messageOf, sendJson, useLiveGame, useReplay } from '../data.ts';
@@ -587,7 +588,6 @@ function UnitPanel({ campaign, unit, detail, onClose }: { campaign: Campaign; un
     bars.push(['Movement', detail.movement, detail.movement_allowance]);
     bars.push(['Fuel', detail.fuel, detail.fuel_capacity]);
     bars.push(['Ammo', detail.ammo, detail.ammo_capacity]);
-    bars.push(['Water', detail.water, detail.water_capacity]);
   }
   const vehicles = unit.kind === 'Armor' || unit.kind === 'Motorized';
   const note =
@@ -808,7 +808,6 @@ function LogPanel({ campaign, week, onPick, onClose }: { campaign: Campaign; wee
       shortages
         .map((s) => {
           const cost = [
-            s.waterLost ? `${plural(s.waterLost, 'water')}` : '',
             s.strengthLost ? `${plural(s.strengthLost, 'strength step')}` : '',
           ].filter(Boolean).join(' and ');
           return `${s.name}: ${s.reason}${s.demand ? `, needed ${s.demand}` : ''}${cost ? `, lost ${cost}` : ''}`;
@@ -859,7 +858,7 @@ function LogPanel({ campaign, week, onPick, onClose }: { campaign: Campaign; wee
       <div className="log-row muted">Next week's Allied truck order: {truckOrder('Allied')}</div>
       {weekDumps.map((dump) => (
         <div key={`${dump.side}:${dump.hex.q},${dump.hex.r}`} className="log-row muted">
-          {dump.side} forward dump at {whereabouts(campaign, dump.hex)}: {plural(dump.stock, 'supply point')}, {plural(dump.fuel, 'fuel point')}
+          {dump.side} forward dump at {whereabouts(campaign, dump.hex)}: {describeStock(dump.stock)}
         </div>
       ))}
       {upkeep.map(([title, text]) => (

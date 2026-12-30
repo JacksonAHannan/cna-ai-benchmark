@@ -6,7 +6,7 @@
 
 import { describeTruckOrder, depotNameOf, hexDistance, whereabouts, worldX, worldY } from './campaign.ts';
 import type { Campaign, FrameUnit } from './campaign.ts';
-import type { Hex, TruckAssignment } from './types';
+import type { Hex, Resource, SupplyStock, TruckAssignment } from './types';
 
 export type OrderKind = 'move' | 'plan' | 'attack' | 'airRecon' | 'bomb' | 'supplyOrder' | 'truckOrder' | 'buildDump' | 'stockDump' | 'convoyOrder' | 'pass' | 'endTurn';
 
@@ -25,10 +25,15 @@ export interface PlanOrder {
   from: Hex | null;
   to: Hex | null;
   points: number;
-  /** `stockDump` moves Fuel Points rather than general supply. */
-  fuel: boolean;
-  /** `convoyOrder`: share of convoy tonnage loaded as fuel. */
-  fuelPercent: number;
+  /** The commodity a `stockDump` moves. */
+  resource: Resource;
+  /** `convoyOrder`: share of convoy tonnage loaded with each commodity. */
+  mix: Omit<SupplyStock, 'water'>;
+}
+
+function asResource(value: unknown): Resource {
+  const name = typeof value === 'string' ? value.toLowerCase() : '';
+  return name === 'ammo' || name === 'fuel' || name === 'water' ? name : 'stores';
 }
 
 type Json = Record<string, unknown>;
@@ -128,8 +133,12 @@ function asOrder(o: Json): PlanOrder | null {
     from: kind === 'stockDump' ? asHex(o.from ?? o.source ?? o.fromHex) : null,
     to: kind === 'stockDump' ? asHex(o.to ?? o.dump ?? o.target ?? o.hex) : null,
     points: kind === 'stockDump' ? asNumber(o.points ?? o.amount ?? o.supply) ?? 0 : 0,
-    fuel: kind === 'stockDump' && o.fuel === true,
-    fuelPercent: kind === 'convoyOrder' ? asNumber(o.fuelPercent ?? o.fuel_percent ?? o.percent ?? o.fuel) ?? 0 : 0,
+    resource: asResource(o.resource ?? o.cargo ?? (o.fuel === true ? 'fuel' : undefined)),
+    mix: {
+      ammo: asNumber(o.ammoPercent ?? o.ammo_percent ?? o.ammo) ?? 0,
+      fuel: asNumber(o.fuelPercent ?? o.fuel_percent ?? o.fuel) ?? 0,
+      stores: asNumber(o.storesPercent ?? o.stores_percent ?? o.stores) ?? 0,
+    },
   };
 }
 
@@ -341,14 +350,14 @@ export function describePlan(campaign: Campaign | null, turn: number, orders: Pl
   };
 
   const groups: PlanGroup[] = [];
-  for (const { kind, unit: id, target, note, airSupport, units: priority, assignments, from, to, points, fuel, fuelPercent } of orders) {
+  for (const { kind, unit: id, target, note, airSupport, units: priority, assignments, from, to, points, resource, mix } of orders) {
     const line: PlanLine = { kind, text: '', note, hexes: null, heading: null };
     if (kind === 'buildDump') {
       line.text = 'Build a forward supply dump';
     } else if (kind === 'stockDump') {
-      line.text = `Stock dump: move ${points} ${fuel ? 'fuel' : 'supply'} from ${place(from)} to ${place(to)}`;
+      line.text = `Stock dump: move ${points} ${resource} from ${place(from)} to ${place(to)}`;
     } else if (kind === 'convoyOrder') {
-      line.text = `Convoy order: load ${fuelPercent}% fuel`;
+      line.text = `Convoy order: load ${mix.ammo}% ammo, ${mix.fuel}% fuel, ${mix.stores}% stores`;
     } else if (kind === 'supplyOrder') {
       line.text = priority.length
         ? `Supply order: ${priority.map(nameOf).join(' → ')}`

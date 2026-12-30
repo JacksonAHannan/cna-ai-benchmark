@@ -1,3 +1,12 @@
+export type Resource = 'ammo' | 'fuel' | 'stores' | 'water';
+
+export type SupplyStock = Record<Resource, number>;
+
+export const emptyStock = (): SupplyStock => ({ ammo: 0, fuel: 0, stores: 0, water: 0 });
+
+export const describeStock = (stock: SupplyStock): string =>
+  `${stock.ammo} ammo, ${stock.fuel} fuel, ${stock.stores} stores, ${stock.water} water`;
+
 export type Side = 'Allied' | 'Axis';
 export type Terrain =
   | 'Sea'
@@ -76,7 +85,6 @@ export interface Unit {
   ammo: number;
   ammo_capacity: number;
   water: number;
-  water_capacity: number;
   hex: Hex | null;
   has_attacked: boolean;
   contact?: boolean;
@@ -109,15 +117,14 @@ export interface Event {
   rate_percent?: number;
   tons?: number;
   capacity?: number;
-  stock?: number;
-  fuel?: boolean;
-  fuel_stock?: number;
+  /** `dumpStocked`: points of `resource`. `dumpStock`, `dumpLost`: every commodity. */
+  stock?: number | SupplyStock;
+  resource?: Resource;
   by?: Side;
   status?: string;
   demand?: number;
   by_truck?: boolean;
   assignments?: TruckAssignment[];
-  water_lost?: number;
   strength_lost?: number;
   units?: number[];
   error?: string;

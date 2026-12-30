@@ -56,7 +56,7 @@ test('the spellings the server accepts are read too', () => {
 const unit = (id: number, name: string, side: 'Axis' | 'Allied', q: number, r: number) => ({
   id, name, side, nationality: 'x', kind: 'Infantry', strength: 4, max_strength: 5, movement: 1, movement_allowance: 1,
   fuel: 1, fuel_capacity: 1, supply: 'InSupply', missions: 0, missions_allowance: 0, ammo: 1, ammo_capacity: 1,
-  water: 1, water_capacity: 1, hex: { q, r }, has_attacked: false,
+  water: 1, hex: { q, r }, has_attacked: false,
 });
 const scene: Scene = {
   map: { rows: 1, cols: 1, depots: [], objectives: [], hexes: [{ hex: { q: 0, r: 0 }, terrain: 'Clear', name: 'Tobruk', site: null }] },
@@ -136,7 +136,7 @@ test('forward dump orders are read and explained in the plan', () => {
   );
   assert.deepEqual(groups.map((g) => g.name), ['Maletti', 'Stock dump']);
   assert.equal(groups[0].lines[0].text, 'Build a forward supply dump');
-  assert.equal(groups[1].lines[0].text, 'Stock dump: move 10 supply from Tobruk to near Tobruk');
+  assert.equal(groups[1].lines[0].text, 'Stock dump: move 10 stores from Tobruk to near Tobruk');
   const alias = readOrders('[{"type":"supply_dump","from":"0,0","to":"0,5","points":"4"}]');
   assert.equal(alias[0].kind, 'stockDump');
   assert.equal(alias[0].points, 4);

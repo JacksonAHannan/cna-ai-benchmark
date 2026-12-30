@@ -6,8 +6,9 @@ use crate::events::Event;
 use crate::map::{Hex, Terrain};
 use crate::rng::Rng;
 use crate::side::Side;
+use crate::supply::{Resource, Stock};
 use crate::state::{ForwardDump, GameState};
-use crate::unit::{Organization, SupplyStatus, UnitId, UnitType};
+use crate::unit::{Organization, Unit, UnitId, UnitType};
 
 /// Range at which a side detects enemy units (hex distance).
 const DETECTION_RANGE: i32 = 2;
@@ -62,19 +63,19 @@ impl GameState {
             Action::SupplyOrder { units } => self.resolve_supply_order(side, &units),
             Action::TruckOrder { assignments } => self.resolve_truck_order(side, &assignments),
             Action::BuildDump { unit } => self.resolve_build_dump(side, unit),
-            Action::ConvoyOrder { fuel_percent } => {
-                self.fuel_percent = fuel_percent;
+            Action::ConvoyOrder { mix } => {
+                self.convoy_mix = Some(mix);
                 self.log.push(Event::ConvoyOrder {
                     turn: self.turn,
-                    fuel_percent,
+                    mix,
                 });
             }
             Action::StockDump {
                 from,
                 to,
                 points,
-                fuel,
-            } => self.resolve_stock_dump(side, from, to, points, fuel),
+                resource,
+            } => self.resolve_stock_dump(side, from, to, points, resource),
             Action::Pass => {}
             Action::EndTurn => self.end_side_turn(),
         }
@@ -98,11 +99,12 @@ impl GameState {
             Action::SupplyOrder { units } => self.validate_supply_order(side, units),
             Action::TruckOrder { assignments } => self.validate_truck_order(side, assignments),
             Action::BuildDump { unit } => self.validate_build_dump(side, *unit),
-            Action::ConvoyOrder { fuel_percent } => {
-                if side != Side::Axis || *fuel_percent > 100 {
+            Action::ConvoyOrder { mix } => {
+                if side != Side::Axis || !mix.is_valid() {
                     return Err(ActionError::new(
                         ActionErrorKind::InvalidAssignment,
-                        "only the Axis orders convoys, with a fuel share of 0-100 percent",
+                        "only the Axis orders convoys, with ammo, fuel and stores \
+                         percentages that add to 100",
                     ));
                 }
                 Ok(())
@@ -111,8 +113,8 @@ impl GameState {
                 from,
                 to,
                 points,
-                fuel,
-            } => self.validate_stock_dump(side, *from, *to, *points, *fuel),
+                resource,
+            } => self.validate_stock_dump(side, *from, *to, *points, *resource),
             Action::Pass | Action::EndTurn => Ok(()),
         }
     }
@@ -346,8 +348,7 @@ impl GameState {
             .unwrap_or(Terrain::Desert);
         let capacity = Self::forward_dump_capacity(terrain);
         self.forward_dumps.insert(hex, ForwardDump { side, capacity });
-        self.depot_stock.insert(hex, 0);
-        self.fuel_stock.insert(hex, 0);
+        self.depot_stock.insert(hex, Stock::default());
         self.log.push(Event::DumpBuilt {
             turn: self.turn,
             side,
@@ -364,7 +365,7 @@ impl GameState {
         from: Hex,
         to: Hex,
         points: u32,
-        fuel: bool,
+        resource: Resource,
     ) -> Result<(), ActionError> {
         if points == 0 {
             return Err(ActionError::new(
@@ -398,32 +399,24 @@ impl GameState {
                 format!("hex({},{}) is not a forward dump", to.q, to.r),
             ));
         }
-        let held = if fuel {
-            &self.fuel_stock
-        } else {
-            &self.depot_stock
-        };
-        let stock = held.get(&from).copied().unwrap_or(0);
+        let held = |hex: Hex| self.depot_stock.get(&hex).map_or(0, |s| s[resource]);
+        let stock = self.available(from, resource);
         if stock < points {
             return Err(ActionError::new(
                 ActionErrorKind::InvalidDump,
                 format!(
-                    "hex({},{}) holds {stock} supply points, cannot move {points}",
+                    "hex({},{}) holds {stock} {resource} points, cannot move {points}",
                     from.q, from.r
                 ),
             ));
         }
-        let current = held.get(&to).copied().unwrap_or(0);
-        let limit = if fuel {
-            self.fuel_limit(to)
-        } else {
-            self.depot_limit(to)
-        };
+        let current = held(to);
+        let limit = self.stock_limit(to)[resource];
         if current.saturating_add(points) > limit {
             return Err(ActionError::new(
                 ActionErrorKind::InvalidDump,
                 format!(
-                    "dump at hex({},{}) holds {current} of {limit} supply points",
+                    "dump at hex({},{}) holds {current} of {limit} {resource} points",
                     to.q, to.r
                 ),
             ));
@@ -440,25 +433,25 @@ impl GameState {
         Ok(())
     }
 
-    fn resolve_stock_dump(&mut self, side: Side, from: Hex, to: Hex, points: u32, fuel: bool) {
-        let held = if fuel {
-            &mut self.fuel_stock
-        } else {
-            &mut self.depot_stock
-        };
-        let from_after = held.get(&from).copied().unwrap_or(0).saturating_sub(points);
-        let to_after = held.get(&to).copied().unwrap_or(0).saturating_add(points);
-        held.insert(from, from_after);
-        held.insert(to, to_after);
+    fn resolve_stock_dump(
+        &mut self,
+        side: Side,
+        from: Hex,
+        to: Hex,
+        points: u32,
+        resource: Resource,
+    ) {
+        self.draw(from, resource, points);
+        let from_after = self.depot_stock.get(&from).copied().unwrap_or_default();
+        let dump = self.depot_stock.entry(to).or_default();
+        dump[resource] = dump[resource].saturating_add(points);
+        let to_after = dump[resource];
         if self.is_forward_dump(from) {
-            let general = self.depot_stock.get(&from).copied().unwrap_or(0);
-            let fuel_stock = self.fuel_stock.get(&from).copied().unwrap_or(0);
             self.log.push(Event::DumpStock {
                 turn: self.turn,
                 side,
                 hex: from,
-                stock: general,
-                fuel_stock,
+                stock: from_after,
             });
         }
         self.log.push(Event::DumpStocked {
@@ -466,7 +459,7 @@ impl GameState {
             side,
             from,
             to,
-            fuel,
+            resource,
             amount: points,
             stock: to_after,
         });
@@ -521,7 +514,7 @@ impl GameState {
                 "unit has no movement points this stage",
             ));
         }
-        if unit.kind.is_mobile() && unit.water == 0 {
+        if unit.kind.is_mobile() && unit.dry {
             return Err(ActionError::new(
                 ActionErrorKind::OutOfWater,
                 "a vehicle with no water cannot move",
@@ -596,7 +589,7 @@ impl GameState {
         // Rulebook §52.4-5: waterless *vehicles* cannot move; waterless infantry
         // can (it may not overrun CPA or assault, and defends at half strength,
         // which the attack and combat paths enforce separately).
-        if unit.water == 0 && unit.kind.is_mobile() {
+        if unit.dry && unit.kind.is_mobile() {
             return Err(ActionError::new(
                 ActionErrorKind::OutOfWater,
                 "vehicle has no water and cannot move",
@@ -639,6 +632,36 @@ impl GameState {
 
     // ---- combat ----
 
+    /// The side's dump in the unit's own hex, which it may use at once (§50.15).
+    fn ammo_in_hex(&self, unit: &Unit) -> Option<(Hex, u32)> {
+        let hex = unit.hex?;
+        (self.depot_owner(hex) == Some(unit.side))
+            .then(|| (hex, self.available(hex, Resource::Ammo)))
+    }
+
+    fn has_ammo(&self, unit: &Unit) -> bool {
+        let short = u32::from(unit.ammo_capacity.saturating_sub(unit.ammo));
+        short == 0 || self.ammo_in_hex(unit).is_some_and(|(_, held)| held >= short)
+    }
+
+    /// Spend the ammunition to fire once: what the unit carries, topped up from
+    /// its hex. False, spending nothing, if that is not enough.
+    fn fire(&mut self, id: UnitId) -> bool {
+        let unit = self.units[&id].clone();
+        if !self.has_ammo(&unit) {
+            return false;
+        }
+        let short = u32::from(unit.ammo_capacity.saturating_sub(unit.ammo));
+        if short > 0 {
+            if let Some((hex, _)) = self.ammo_in_hex(&unit) {
+                self.draw(hex, Resource::Ammo, short);
+            }
+        }
+        self.units.get_mut(&id).unwrap().ammo = 0;
+        true
+    }
+
+
     fn validate_attack(
         &self,
         side: Side,
@@ -671,13 +694,14 @@ impl GameState {
                 "attack requires 5 CP",
             ));
         }
-        if a.ammo == 0 {
+        if !self.has_ammo(a) {
             return Err(ActionError::new(
                 ActionErrorKind::OutOfAmmo,
                 "unit has no ammunition",
             ));
         }
-        if a.water == 0 {
+        // §52.51-52: no offensive close assault without water.
+        if a.dry && a.kind != UnitType::Artillery {
             return Err(ActionError::new(
                 ActionErrorKind::OutOfWater,
                 "unit has no water",
@@ -763,17 +787,26 @@ impl GameState {
     }
 
     fn resolve_attack(&mut self, attacker: UnitId, target: UnitId, air_support: &[UnitId]) {
+        self.fire(attacker);
+        // §50.12: a unit with no ammunition may not even defend; fired upon,
+        // it surrenders.
+        if !self.fire(target) {
+            self.eliminate_unit(target, "surrendered without ammunition");
+            if let Some(u) = self.units.get_mut(&attacker) {
+                u.has_attacked = true;
+                u.movement = u.movement.saturating_sub(5);
+                u.contact = false;
+            }
+            return;
+        }
         let a = self.units.get(&attacker).unwrap().clone();
         let t = self.units.get(&target).unwrap().clone();
 
         // Raw close-assault strength is the published raw total scaled by the
         // surviving TOE (§4.46); actual strength is raw/10 rounded (§11.3).
-        let mut a_raw = a.current_raw_off();
-        if a.supply == SupplyStatus::OutOfSupply {
-            a_raw /= 2;
-        }
+        let a_raw = a.current_raw_off();
         let mut d_raw = t.current_raw_def();
-        if t.water == 0 {
+        if t.dry {
             d_raw /= 2; // waterless defenders fight at half strength
         }
         // Actual close assault = round-half-up(raw / 10), or raw when both
@@ -837,7 +870,6 @@ impl GameState {
         let au = self.units.get_mut(&attacker).unwrap();
         au.has_attacked = true;
         au.movement = au.movement.saturating_sub(5);
-        au.ammo = au.ammo.saturating_sub(1);
 
         let mut tags = String::new();
         if result.attacker_captured {
@@ -1309,7 +1341,7 @@ mod tests {
             .find(|u| u.side == side && u.kind.is_mobile())
             .expect("active side has a vehicle")
             .id;
-        state.units.get_mut(&unit_id).unwrap().water = 0;
+        state.units.get_mut(&unit_id).unwrap().dry = true;
         let start = state.units[&unit_id].hex.unwrap();
         let dest = start
             .neighbors()
@@ -1340,7 +1372,7 @@ mod tests {
             .find(|u| u.side == side && u.kind == UnitType::Infantry)
             .map(|u| u.id)
             .expect("active side has infantry");
-        state.units.get_mut(&foot).unwrap().water = 0;
+        state.units.get_mut(&foot).unwrap().dry = true;
         let start = state.units[&foot].hex.unwrap();
         let dest = start
             .neighbors()

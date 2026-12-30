@@ -8,6 +8,7 @@ use cna_engine::fog::Observation;
 use cna_engine::scenario::{campaign_rommel_scenario, campaign_scenario, Scenario};
 use cna_engine::side::Side;
 use cna_engine::state::GameState;
+use cna_engine::supply::ConvoyMix;
 use cna_engine::unit::SupplyStatus;
 
 const CAMPAIGN_TURNS: u32 = 111;
@@ -50,6 +51,16 @@ fn runs_to_the_last_turn(scenario: Scenario, turns: u32) {
             state
                 .apply(side, &Action::SupplyOrder { units: own_ids })
                 .expect("supplyOrder is always legal for own units");
+        }
+        if side == Side::Axis && obs.supply.convoy_mix.is_none() {
+            let mix = ConvoyMix {
+                ammo_percent: 20,
+                fuel_percent: 40,
+                stores_percent: 40,
+            };
+            state
+                .apply(side, &Action::ConvoyOrder { mix })
+                .expect("a legal convoy mix");
         }
         let obs = state.observation(side);
         if obs.supply.trucks_weekly > 0 {
