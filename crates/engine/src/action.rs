@@ -1,6 +1,7 @@
 //! The structured action schema. Agents submit exactly these variants; the engine
 //! validates every one against ground truth and fog-of-war, then applies it.
 
+use crate::supply::{ConvoyMix, Resource};
 use crate::map::Hex;
 use crate::unit::UnitId;
 use serde::{Deserialize, Serialize};
@@ -63,12 +64,12 @@ pub enum Action {
     /// Build a forward supply dump on the hex of one of the side's ground units.
     #[serde(rename = "buildDump")]
     BuildDump { unit: UnitId },
-    /// Axis only: the share of convoy tonnage to load as fuel, from the next
+    /// Axis only: how to split convoy tonnage between the four cargoes, from the next
     /// convoy on (§56 plans convoys a Game-Turn ahead).
     #[serde(rename = "convoyOrder")]
     ConvoyOrder {
-        #[serde(rename = "fuelPercent")]
-        fuel_percent: u8,
+        #[serde(flatten)]
+        mix: ConvoyMix,
     },
     /// Move supply points from one of the side's depots into one of its forward
     /// supply dumps.
@@ -77,9 +78,8 @@ pub enum Action {
         from: Hex,
         to: Hex,
         points: u32,
-        /// Move Fuel Points instead of general supply points.
         #[serde(default)]
-        fuel: bool,
+        resource: Resource,
     },
     Pass,
     EndTurn,

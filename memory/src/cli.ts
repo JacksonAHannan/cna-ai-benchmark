@@ -19,7 +19,7 @@ import { resolve } from 'node:path';
 import { Brain } from './brain.ts';
 import { MemoryHttp, MemoryLocal, type Memory } from './client.ts';
 import { embedderFromEnv, llmFromEnv } from './server.ts';
-import { digestTurn, renderDigest } from './digest.ts';
+import { digestTurn, renderDigest, stockTotal } from './digest.ts';
 import type { EventRow } from './transcripts.ts';
 
 const ROOT = process.env.MEMORY_ROOT ?? resolve(import.meta.dirname, '../../players');
@@ -362,7 +362,8 @@ function describeAction(action: unknown): string {
   if (type === 'buildDump') return `build forward supply dump with unit ${unit}`;
   if (type === 'stockDump') {
     const points = typeof record.points === 'number' ? record.points : 0;
-    return `move ${points} supply points from ${hex(record.from)} to forward dump ${hex(record.to)}`;
+    const resource = typeof record.resource === 'string' ? record.resource : 'supply';
+    return `move ${points} ${resource} points from ${hex(record.from)} to forward dump ${hex(record.to)}`;
   }
   if (type === 'attack') return `attack unit ${target} with unit ${unit}`;
   if (type === 'airRecon') return `recon ${hex(target)} with squadron ${unit}`;
@@ -403,15 +404,15 @@ function renderEvent(event: EngineEvent): Omit<EventRow, 'seq'> | undefined {
         return `${side ?? 'A side'} set truck assignments: ${text || 'none'}`;
       }
       case 'supplyCost':
-        return `${event.name} lost ${event.water_lost} water and ${event.strength_lost} strength from a supply shortage`;
+        return `${event.name} lost ${event.strength_lost} strength from a supply shortage`;
       case 'dumpBuilt':
         return `${side ?? 'A side'} built a forward supply dump at ${hex(event.hex)}`;
       case 'dumpStocked':
-        return `${side ?? 'A side'} moved ${event.amount} supply points from ${hex(event.from)} to forward dump ${hex(event.to)} (${event.stock} in dump)`;
+        return `${side ?? 'A side'} moved ${event.amount} ${event.resource ?? 'supply'} points from ${hex(event.from)} to forward dump ${hex(event.to)} (${event.stock} in dump)`;
       case 'dumpStock':
-        return `${side ?? 'A side'} forward dump at ${hex(event.hex)} holds ${event.stock} supply points`;
+        return `${side ?? 'A side'} forward dump at ${hex(event.hex)} holds ${stockTotal(event.stock as number | Record<string, number> | undefined)} supply points`;
       case 'dumpLost':
-        return `${event.by ?? 'The enemy'} overran ${side ?? 'a side'}'s forward dump at ${hex(event.hex)} and destroyed ${event.stock} supply points`;
+        return `${event.by ?? 'The enemy'} overran ${side ?? 'a side'}'s forward dump at ${hex(event.hex)} and destroyed ${stockTotal(event.stock as number | Record<string, number> | undefined)} supply points`;
       case 'move':
         return `unit ${event.unit} moved ${hex(event.from)}→${hex(event.to)} (${event.mp_spent} mp, ${event.fuel_spent} fuel)`;
       case 'attack':

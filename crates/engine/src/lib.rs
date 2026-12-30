@@ -6,6 +6,8 @@
 //! only ever submit [`Action`]s which are validated against ground truth and the
 //! submitting side's fog-of-war view.
 
+pub mod supply;
+pub mod wells;
 pub mod action;
 pub mod campaign;
 pub mod charts;

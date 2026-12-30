@@ -52,6 +52,14 @@ pub struct Rating {
     /// §49.13: Fuel Points burned per 5 CP by the whole counter at full
     /// strength — sum(TOE × weapon fuel rate).
     pub fuel_rate: u16,
+    /// §50.14: Ammunition Points to fire the whole counter once.
+    pub ammo_rate: u16,
+    /// TOE points of infantry type.
+    pub infantry_toe: u8,
+    /// Infantry battalions and companies (§52.41), one per roster row.
+    pub battalions: u8,
+    /// HQ and engineer TOE points (§51.13).
+    pub hq_toe: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +73,10 @@ struct Row {
     raw_def: u32,
     aa: u32,
     fuel_rate: u32,
+    ammo_rate: u32,
+    infantry_toe: u32,
+    battalions: u32,
+    hq_toe: u32,
     morale: Option<i32>,
 }
 
@@ -398,6 +410,10 @@ fn apply_rating(spec: &mut crate::scenario::UnitSpec, r: Rating) {
     spec.raw_off = r.raw_off;
     spec.raw_def = r.raw_def;
     spec.fuel_rate = r.fuel_rate;
+    spec.ammo_rate = r.ammo_rate;
+    spec.infantry_toe = r.infantry_toe;
+    spec.battalions = r.battalions;
+    spec.hq_toe = r.hq_toe;
 }
 
 fn estimate_fallback(
@@ -428,6 +444,9 @@ fn mean_rating(rows: &[Rating]) -> Option<Rating> {
     let sum_fuel: i64 = rows.iter().map(|r| i64::from(r.fuel_rate)).sum();
     let sum_off: i64 = rows.iter().map(|r| i64::from(r.raw_off)).sum();
     let sum_def: i64 = rows.iter().map(|r| i64::from(r.raw_def)).sum();
+    let mean = |value: fn(&Rating) -> u16| {
+        round_div(rows.iter().map(|r| i64::from(value(r))).sum(), n).clamp(0, i64::from(u16::MAX)) as u16
+    };
     Some(Rating {
         strength: round_div(sum_strength, n).clamp(1, i64::from(u8::MAX)) as u8,
         morale: round_div(sum_morale, n) as i8,
@@ -435,6 +454,10 @@ fn mean_rating(rows: &[Rating]) -> Option<Rating> {
         raw_off: round_div(sum_off, n).clamp(0, i64::from(u16::MAX)) as u16,
         raw_def: round_div(sum_def, n).clamp(0, i64::from(u16::MAX)) as u16,
         fuel_rate: round_div(sum_fuel, n).clamp(0, i64::from(u16::MAX)) as u16,
+        ammo_rate: mean(|r| r.ammo_rate),
+        infantry_toe: mean(|r| r.infantry_toe.into()) as u8,
+        battalions: mean(|r| r.battalions.into()) as u8,
+        hq_toe: mean(|r| r.hq_toe.into()) as u8,
     })
 }
 
@@ -580,6 +603,11 @@ fn make_row(group: &str, header: &[String], cells: &[String]) -> Option<Row> {
             0
         },
         fuel_rate: fuel_rate(&toe_vec, weapons),
+        // §50.2: barrage costs 4 per TOE point, close assault 2.
+        ammo_rate: toe_vec.iter().sum::<u32>() * if kind.starts_with("Artillery") { 4 } else { 2 },
+        infantry_toe: if is_infantry(kind) { toe_vec.iter().sum() } else { 0 },
+        battalions: u32::from(is_infantry(kind)),
+        hq_toe: if is_hq_or_engineer(kind) { toe_vec.iter().sum() } else { 0 },
         morale: parse_morale(get("Morale basic")),
     })
 }
@@ -634,6 +662,17 @@ fn fuel_rate(toe: &[u32], weapons: &str) -> u32 {
         .map(|n| weapon_rates().get(n).copied().unwrap_or(0))
         .collect();
     dot(toe, &rates)
+}
+
+fn is_infantry(kind: &str) -> bool {
+    let kind = kind.to_ascii_lowercase();
+    ["infantry", "panzergrenadier", "mg", "heavy weapons", "support company", "camel"]
+        .iter()
+        .any(|word| kind.contains(word))
+}
+
+fn is_hq_or_engineer(kind: &str) -> bool {
+    kind == "HQ" || kind.to_ascii_lowercase().contains("engineer")
 }
 
 fn parse_morale(cell: &str) -> Option<i32> {
@@ -734,6 +773,10 @@ fn aggregate(rows: &[Row]) -> Option<Rating> {
     let mut raw_def: u32 = 0;
     let mut aa: u32 = 0;
     let mut fuel_rate: u32 = 0;
+    let mut ammo_rate: u32 = 0;
+    let mut infantry_toe: u32 = 0;
+    let mut battalions: u32 = 0;
+    let mut hq_toe: u32 = 0;
     let mut morale_sum: i64 = 0;
     let mut morale_weight: i64 = 0;
 
@@ -743,6 +786,10 @@ fn aggregate(rows: &[Row]) -> Option<Rating> {
         raw_def += row.raw_def;
         aa += row.aa;
         fuel_rate += row.fuel_rate;
+        ammo_rate += row.ammo_rate;
+        infantry_toe += row.infantry_toe;
+        battalions += row.battalions;
+        hq_toe += row.hq_toe;
         if let Some(m) = row.morale {
             if row.toe > 0 {
                 let w = i64::from(row.toe);
@@ -762,6 +809,10 @@ fn aggregate(rows: &[Row]) -> Option<Rating> {
         raw_off: raw_off.min(u32::from(u16::MAX)) as u16,
         raw_def: raw_def.min(u32::from(u16::MAX)) as u16,
         fuel_rate: fuel_rate.min(u32::from(u16::MAX)) as u16,
+        ammo_rate: ammo_rate.min(u32::from(u16::MAX)) as u16,
+        infantry_toe: infantry_toe.min(u32::from(u8::MAX)) as u8,
+        battalions: battalions.min(u32::from(u8::MAX)) as u8,
+        hq_toe: hq_toe.min(u32::from(u8::MAX)) as u8,
     })
 }
 
@@ -847,6 +898,10 @@ mod tests {
                 raw_off: 125,
                 raw_def: 143,
                 fuel_rate: 64,
+                ammo_rate: 158,
+                infantry_toe: 12,
+                battalions: 2,
+                hq_toe: 3,
             }
         );
         let fourth_indian = formation("4th Indian Division").expect("4th Indian Division");

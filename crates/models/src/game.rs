@@ -658,7 +658,7 @@ fn summarise(
         }
     }
     let mut shortages: std::collections::BTreeMap<String, u32> = Default::default();
-    let mut supply_cost = (0u32, 0u32);
+    let mut strength_lost_to_supply = 0u32;
     let mut trucks_used = 0u32;
     let mut dumps_lost = 0u32;
     let mut dump_supply_lost = 0u32;
@@ -684,12 +684,10 @@ fn summarise(
             }
             Event::SupplyCost {
                 side: event_side,
-                water_lost,
                 strength_lost,
                 ..
             } if *event_side == side => {
-                supply_cost.0 += water_lost;
-                supply_cost.1 += strength_lost;
+                strength_lost_to_supply += strength_lost;
             }
             Event::DumpLost {
                 side: event_side,
@@ -697,7 +695,7 @@ fn summarise(
                 ..
             } if *event_side == side => {
                 dumps_lost += 1;
-                dump_supply_lost += stock;
+                dump_supply_lost += stock.total();
             }
             _ => {}
         }
@@ -706,8 +704,7 @@ fn summarise(
     let by_type: Vec<(String, u32)> = kinds.into_iter().collect();
     let supply = SupplySummary {
         shortages: shortages.into_iter().collect(),
-        water_lost: supply_cost.0,
-        strength_lost: supply_cost.1,
+        strength_lost: strength_lost_to_supply,
         trucks_used,
         dumps_lost,
         dump_supply_lost,

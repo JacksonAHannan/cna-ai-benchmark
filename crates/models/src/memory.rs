@@ -603,13 +603,19 @@ pub fn render_event(event: &Event) -> Option<MemoryEvent> {
             reason,
             demand,
             by_truck,
+            missing,
         } => {
             let mut text = format!("Game-Turn {turn}: {name} (unit {unit}) is {status}");
             if *by_truck {
                 text.push_str(" by truck");
             }
             if let Some(reason) = reason {
-                text.push_str(&format!(" ({reason}, needed {demand} supply points)"));
+                let short: Vec<String> = missing.iter().map(ToString::to_string).collect();
+                text.push_str(&format!(" ({reason}, needed {demand} supply points"));
+                if !short.is_empty() {
+                    text.push_str(&format!(", short of {}", short.join(" and ")));
+                }
+                text.push(')');
             }
             ("supply", Some(*turn), Some(side.to_string()), text)
         }
@@ -657,14 +663,13 @@ pub fn render_event(event: &Event) -> Option<MemoryEvent> {
             to,
             amount,
             stock,
-            fuel,
+            resource,
         } => (
             "dump-stocked",
             Some(*turn),
             Some(side.to_string()),
             format!(
-                "Game-Turn {turn}: {side} moved {amount} {} points from {} to the forward dump at {} ({stock} in dump)",
-                if *fuel { "fuel" } else { "supply" },
+                "Game-Turn {turn}: {side} moved {amount} {resource} points from {} to the forward dump at {} ({stock} in dump)",
                 render_hex(*from),
                 render_hex(*to)
             ),
@@ -674,13 +679,12 @@ pub fn render_event(event: &Event) -> Option<MemoryEvent> {
             side,
             hex,
             stock,
-            fuel_stock,
         } => (
             "dump-stock",
             Some(*turn),
             Some(side.to_string()),
             format!(
-                "Game-Turn {turn}: {side} forward dump at {} holds {stock} supply points and {fuel_stock} fuel points",
+                "Game-Turn {turn}: {side} forward dump at {} holds {stock} points",
                 render_hex(*hex)
             ),
         ),
@@ -695,7 +699,7 @@ pub fn render_event(event: &Event) -> Option<MemoryEvent> {
             Some(*turn),
             Some(side.to_string()),
             format!(
-                "Game-Turn {turn}: {by} overran {side}'s forward dump at {} and destroyed {stock} supply points",
+                "Game-Turn {turn}: {by} overran {side}'s forward dump at {} and destroyed {stock}",
                 render_hex(*hex)
             ),
         ),
@@ -704,31 +708,30 @@ pub fn render_event(event: &Event) -> Option<MemoryEvent> {
             side,
             unit,
             name,
-            water_lost,
             strength_lost,
         } => (
             "supply-cost",
             Some(*turn),
             Some(side.to_string()),
             format!(
-                "Game-Turn {turn}: {name} (unit {unit}) went short: lost {water_lost} water and {strength_lost} strength"
+                "Game-Turn {turn}: {name} (unit {unit}) went short: lost {strength_lost} strength"
             ),
         ),
         Event::Convoy {
             turn,
             tons,
-            fuel_percent,
+            mix,
         } => (
             "convoy",
             Some(*turn),
             None,
-            format!("Game-Turn {turn}: a convoy delivered {tons} tons to Axis ports, {fuel_percent}% of it fuel"),
+            format!("Game-Turn {turn}: a convoy delivered {tons} tons to Axis ports, {}", mix.as_ref().map_or_else(|| "nothing ordered, so nothing sailed".to_string(), render_mix)),
         ),
-        Event::ConvoyOrder { turn, fuel_percent } => (
+        Event::ConvoyOrder { turn, mix } => (
             "convoy-order",
             Some(*turn),
             Some(Side::Axis.to_string()),
-            format!("Game-Turn {turn}: Axis ordered coming convoys loaded {fuel_percent}% with fuel"),
+            format!("Game-Turn {turn}: Axis ordered coming convoys loaded {}", render_mix(mix)),
         ),
         Event::Evaporation {
             turn,
@@ -913,17 +916,16 @@ fn render_action(action: &Action) -> String {
         Action::BuildDump { unit } => {
             format!("a forward supply dump built by unit {unit}")
         }
-        Action::ConvoyOrder { fuel_percent } => {
-            format!("a convoy order for {fuel_percent}% fuel")
+        Action::ConvoyOrder { mix } => {
+            format!("a convoy order for {}", render_mix(mix))
         }
         Action::StockDump {
             from,
             to,
             points,
-            fuel,
+            resource,
         } => format!(
-            "a dump transfer of {points} {} points from {} to {}",
-            if *fuel { "fuel" } else { "supply" },
+            "a dump transfer of {points} {resource} points from {} to {}",
             render_hex(*from),
             render_hex(*to)
         ),
@@ -959,6 +961,13 @@ fn render_action(action: &Action) -> String {
 
 fn render_hex(hex: Hex) -> String {
     format!("hex({},{})", hex.q, hex.r)
+}
+
+fn render_mix(mix: &cna_engine::supply::ConvoyMix) -> String {
+    format!(
+        "{}% ammo, {}% fuel and {}% stores",
+        mix.ammo_percent, mix.fuel_percent, mix.stores_percent
+    )
 }
 
 fn render_truck_assignments(assignments: &[cna_engine::TruckAssignment]) -> String {
@@ -1085,7 +1094,6 @@ struct TurnDigest {
     out_of_supply: std::collections::BTreeMap<String, u32>,
     shortage_reasons: std::collections::BTreeMap<String, u32>,
     shortage_units: Vec<String>,
-    supply_water_lost: u32,
     supply_strength_lost: u32,
     trucks_used: u32,
     dumps_lost: u32,
@@ -1129,16 +1137,14 @@ impl TurnDigest {
                 ));
             }
             SupplyCost {
-                water_lost,
                 strength_lost,
                 ..
             } => {
-                self.supply_water_lost += water_lost;
                 self.supply_strength_lost += strength_lost;
             }
             DumpLost { stock, .. } => {
                 self.dumps_lost += 1;
-                self.dump_supply_lost += stock;
+                self.dump_supply_lost += stock.total();
             }
             Pasta { .. } => self.pasta += 1,
             Elimination { name, .. } => self.eliminated.push(name.clone()),
@@ -1176,10 +1182,10 @@ impl TurnDigest {
                 parts.push(format!("shortages {}", self.shortage_units.join(", ")));
             }
         }
-        if self.supply_water_lost > 0 || self.supply_strength_lost > 0 {
+        if self.supply_strength_lost > 0 {
             parts.push(format!(
-                "supply cost water {} strength {}",
-                self.supply_water_lost, self.supply_strength_lost
+                "supply cost strength {}",
+                self.supply_strength_lost
             ));
         }
         if self.trucks_used > 0 {
@@ -1427,7 +1433,6 @@ pub fn outcome_text(winner: Option<Side>) -> String {
 #[derive(Default)]
 pub struct SupplySummary {
     pub shortages: Vec<(String, u32)>,
-    pub water_lost: u32,
     pub strength_lost: u32,
     pub trucks_used: u32,
     pub dumps_lost: u32,
@@ -1470,10 +1475,10 @@ pub fn outcome_summary(
             .collect();
         line.push_str(&format!(" Supply shortages: {}.", reasons.join(", ")));
     }
-    if supply.water_lost > 0 || supply.strength_lost > 0 {
+    if supply.strength_lost > 0 {
         line.push_str(&format!(
-            " Supply cost: {} water, {} strength.",
-            supply.water_lost, supply.strength_lost
+            " Supply cost: {} strength.",
+            supply.strength_lost
         ));
     }
     if supply.trucks_used > 0 {
@@ -1694,6 +1699,7 @@ pub async fn post_league(memory_url: Option<&str>, record: &crate::GameRecord) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cna_engine::supply::Stock;
     use cna_engine::SupplyShortageReason;
 
     #[test]
@@ -1708,19 +1714,19 @@ mod tests {
             reason: Some(SupplyShortageReason::NoOrder),
             demand: 5,
             by_truck: false,
+            missing: Vec::new(),
         });
         digest.observe(&Event::SupplyCost {
             turn: 3,
             side: Side::Allied,
             unit: 7,
             name: "7th Armoured".to_string(),
-            water_lost: 1,
             strength_lost: 1,
         });
         let line = digest.render(3);
         assert!(line.contains("shortage reasons 1 (noOrder 1)"), "{line}");
         assert!(line.contains("shortages 7th Armoured (noOrder)"), "{line}");
-        assert!(line.contains("supply cost water 1 strength 1"), "{line}");
+        assert!(line.contains("supply cost strength 1"), "{line}");
     }
 
     #[test]
@@ -1734,7 +1740,6 @@ mod tests {
             &[("move".to_string(), 4)],
             &SupplySummary {
                 shortages: vec![("noOrder".to_string(), 2), ("noStock".to_string(), 1)],
-                water_lost: 3,
                 strength_lost: 2,
                 trucks_used: 4,
                 dumps_lost: 0,
@@ -1745,7 +1750,7 @@ mod tests {
             line.contains("Supply shortages: noOrder 2, noStock 1."),
             "{line}"
         );
-        assert!(line.contains("Supply cost: 3 water, 2 strength."), "{line}");
+        assert!(line.contains("Supply cost: 2 strength."), "{line}");
         assert!(line.contains("Trucks used: 4."), "{line}");
     }
 
@@ -1760,6 +1765,7 @@ mod tests {
             reason: Some(SupplyShortageReason::NoTrucks),
             demand: 4,
             by_truck: false,
+            missing: Vec::new(),
         };
         let row = render_event(&event).expect("rendered");
         assert!(row.text.contains("Ariete"), "{}", row.text);
@@ -1775,7 +1781,7 @@ mod tests {
             side: Side::Axis,
             by: Side::Allied,
             hex: Hex { q: 2, r: 14 },
-            stock: 12,
+            stock: Stock { stores: 12, ..Stock::default() },
         });
         let line = digest.render(3);
         assert!(line.contains("forward dumps lost 1 (supply 12)"), "{line}");
@@ -1785,11 +1791,11 @@ mod tests {
             side: Side::Axis,
             by: Side::Allied,
             hex: Hex { q: 2, r: 14 },
-            stock: 12,
+            stock: Stock { stores: 12, ..Stock::default() },
         };
         let row = render_event(&event).expect("rendered");
         assert!(row.text.contains("overran Axis's forward dump"), "{}", row.text);
-        assert!(row.text.contains("destroyed 12 supply points"), "{}", row.text);
+        assert!(row.text.contains("destroyed 0 ammo, 0 fuel, 12 stores, 0 water"), "{}", row.text);
     }
 
     #[test]
@@ -1804,6 +1810,7 @@ mod tests {
             reason: None,
             demand: 0,
             by_truck: true,
+            missing: Vec::new(),
         });
         let line = digest.render(3);
         assert!(line.contains("trucks used 1"), "{line}");

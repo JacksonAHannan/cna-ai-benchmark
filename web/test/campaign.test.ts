@@ -6,7 +6,7 @@ import type { Scene, RecordFile } from '../src/story.ts';
 const unit = (id: number, name: string, side: 'Axis' | 'Allied', q: number, r: number) => ({
   id, name, side, nationality: 'x', kind: 'Infantry', strength: 4, max_strength: 5, movement: 1, movement_allowance: 1,
   fuel: 1, fuel_capacity: 1, supply: 'InSupply', missions: 0, missions_allowance: 0, ammo: 1, ammo_capacity: 1,
-  water: 1, water_capacity: 1, hex: { q, r }, has_attacked: false,
+  water: 1, hex: { q, r }, has_attacked: false,
 });
 
 const scene: Scene = {
@@ -98,7 +98,7 @@ test('supply orders and shortages appear in the weekly views', () => {
       { type: 'truckOrder', turn: 1, side: 'Axis', assignments: [{ unit: 1, points: 1 }] },
       { type: 'supply', turn: 2, side: 'Axis', unit: 1, name: 'Ariete', status: 'outOfSupply', reason: 'noStock', demand: 6 },
       { type: 'supply', turn: 2, side: 'Axis', unit: 2, name: '7th Armoured', status: 'inSupply', by_truck: true },
-      { type: 'supplyCost', turn: 2, side: 'Axis', unit: 1, name: 'Ariete', water_lost: 1, strength_lost: 1 },
+      { type: 'supplyCost', turn: 2, side: 'Axis', unit: 1, name: 'Ariete', strength_lost: 1 },
     ],
   };
   const c = buildCampaign(scene, withSupply);
@@ -109,7 +109,7 @@ test('supply orders and shortages appear in the weekly views', () => {
   assert.equal(weekOrders(c, 1)[1].text, 'Truck order: Ariete (1 truck)');
   const upkeep = weekUpkeep(c, 2);
   assert.deepEqual(upkeep.shortages, [
-    { name: 'Ariete', reason: 'no stock', demand: 6, waterLost: 1, strengthLost: 1 },
+    { name: 'Ariete', reason: 'no stock', demand: 6, strengthLost: 1 },
   ]);
   assert.deepEqual(upkeep.trucked, ['7th Armoured']);
 });
@@ -152,7 +152,7 @@ test('forward dump stock and losses appear in the weekly views', () => {
         side: 'Axis',
         accepted: [
           { type: 'buildDump', unit: 1 },
-          { type: 'stockDump', from: { q: 0, r: 0 }, to: { q: 0, r: 3 }, points: 10 },
+          { type: 'stockDump', from: { q: 0, r: 0 }, to: { q: 0, r: 3 }, resource: 'stores', points: 10 },
         ],
         ended_turn: true,
       },
@@ -160,21 +160,21 @@ test('forward dump stock and losses appear in the weekly views', () => {
       { turn: 3, side: 'Allied', ended_turn: true },
     ],
     events: [
-      { type: 'dumpBuilt', turn: 1, side: 'Axis', hex: { q: 0, r: 3 }, capacity: 8500 },
-      { type: 'dumpStocked', turn: 1, side: 'Axis', from: { q: 0, r: 0 }, to: { q: 0, r: 3 }, amount: 10, stock: 10 },
-      { type: 'dumpStock', turn: 2, side: 'Axis', hex: { q: 0, r: 3 }, stock: 7 },
-      { type: 'dumpLost', turn: 3, side: 'Axis', by: 'Allied', hex: { q: 0, r: 3 }, stock: 7 },
+      { type: 'dumpBuilt', turn: 1, side: 'Axis', hex: { q: 0, r: 3 }, capacity: { ammo: 0, fuel: 0, stores: 1000, water: 0 } },
+      { type: 'dumpStocked', turn: 1, side: 'Axis', from: { q: 0, r: 0 }, to: { q: 0, r: 3 }, resource: 'stores', amount: 10, stock: 10 },
+      { type: 'dumpStock', turn: 2, side: 'Axis', hex: { q: 0, r: 3 }, stock: { ammo: 0, fuel: 0, stores: 7, water: 0 } },
+      { type: 'dumpLost', turn: 3, side: 'Axis', by: 'Allied', hex: { q: 0, r: 3 }, stock: { ammo: 0, fuel: 0, stores: 7, water: 0 } },
     ],
   };
   const c = buildCampaign(scene, withDumps);
-  assert.deepEqual(c.story.weeks[0].dumps, [{ hex: { q: 0, r: 3 }, side: 'Axis', stock: 10, fuel: 0 }]);
-  assert.deepEqual(c.story.weeks[1].dumps, [{ hex: { q: 0, r: 3 }, side: 'Axis', stock: 7, fuel: 0 }]);
+  assert.deepEqual(c.story.weeks[0].dumps, [{ hex: { q: 0, r: 3 }, side: 'Axis', stock: { ammo: 0, fuel: 0, stores: 10, water: 0 } }]);
+  assert.deepEqual(c.story.weeks[1].dumps, [{ hex: { q: 0, r: 3 }, side: 'Axis', stock: { ammo: 0, fuel: 0, stores: 7, water: 0 } }]);
   assert.deepEqual(c.story.weeks[2].dumps, []);
   const orders = weekOrders(c, 1);
   assert.equal(orders[0].text, 'Ariete builds a forward supply dump');
   assert.equal(
     orders[1].text,
-    'Stocks the forward dump at near Tobruk: 10 supply points from Tobruk',
+    'Stocks the forward dump at near Tobruk: 10 stores points from Tobruk',
   );
   assert.deepEqual(weekUpkeep(c, 3).dumpLosses, [{ name: 'near Tobruk', stock: 7, by: 'Allied' }]);
 });

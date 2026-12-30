@@ -35,6 +35,14 @@ pub struct UnitSpec {
     /// Fuel Points per 5 CP at full strength (0 = unrated).
     #[serde(default)]
     pub fuel_rate: u16,
+    #[serde(default)]
+    pub ammo_rate: u16,
+    #[serde(default)]
+    pub infantry_toe: u8,
+    #[serde(default)]
+    pub battalions: u8,
+    #[serde(default)]
+    pub hq_toe: u8,
     pub row: i16,
     pub col: i16,
 }
@@ -80,6 +88,10 @@ impl UnitSpec {
             raw_off,
             raw_def,
             fuel_rate,
+            ammo_rate: 0,
+            infantry_toe: 0,
+            battalions: 0,
+            hq_toe: 0,
             row,
             col,
         }
@@ -496,6 +508,7 @@ impl Scenario {
                     hex,
                 )
                 .with_fuel_rate(spec.fuel_rate)
+                .with_make_up(spec.ammo_rate, spec.infantry_toe, spec.battalions, spec.hq_toe)
             })
             .collect()
     }

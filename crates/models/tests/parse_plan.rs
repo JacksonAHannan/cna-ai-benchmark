@@ -248,12 +248,16 @@ fn forward_dump_actions_parse_with_loose_hex_and_number_spellings() {
 #[test]
 fn convoy_orders_parse_with_alias_spellings() {
     for reply in [
-        r#"[{"type":"convoyOrder","fuelPercent":70}]"#,
-        r#"[{"type":"convoy","fuel":"70"}]"#,
+        r#"[{"type":"convoyOrder","ammoPercent":10,"fuelPercent":70,"storesPercent":20}]"#,
+        r#"[{"type":"convoy","ammo":"10","fuel":"70","stores":20}]"#,
     ] {
         let plan = parse_plan(reply).expect("plan parses");
         assert!(
-            matches!(plan[0], Action::ConvoyOrder { fuel_percent: 70 }),
+            matches!(
+                plan[0],
+                Action::ConvoyOrder { mix } if mix.fuel_percent == 70 && mix.ammo_percent == 10
+                    && mix.stores_percent == 20
+            ),
             "{plan:?}"
         );
     }

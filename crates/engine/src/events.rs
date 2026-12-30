@@ -1,6 +1,7 @@
 //! The append-only event log — the replay source and the substrate for the live
 //! spectator report.
 
+use crate::supply::{ConvoyMix, Resource, Stock};
 use crate::action::{Action, TruckAssignment};
 use crate::map::Hex;
 use crate::side::Side;
@@ -40,6 +41,9 @@ pub enum Event {
         /// Whether this unit's supply was delivered by spending a truck point.
         #[serde(default, skip_serializing_if = "is_false")]
         by_truck: bool,
+        /// Commodities that did not arrive.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        missing: Vec<Resource>,
     },
     /// A side replaced its standing supply priority order.
     SupplyOrder {
@@ -58,7 +62,7 @@ pub enum Event {
         turn: u32,
         side: Side,
         hex: Hex,
-        capacity: u32,
+        capacity: Stock,
     },
     /// A side moved supply points from an owned depot into a forward dump.
     DumpStocked {
@@ -67,20 +71,17 @@ pub enum Event {
         from: Hex,
         to: Hex,
         amount: u32,
-        /// Stock remaining in the dump after the transfer.
+        /// The dump's stock of that commodity after the transfer.
         stock: u32,
-        /// The transfer (and `stock`) is in Fuel Points.
         #[serde(default)]
-        fuel: bool,
+        resource: Resource,
     },
     /// A forward dump's stock after a supply phase drew on it.
     DumpStock {
         turn: u32,
         side: Side,
         hex: Hex,
-        stock: u32,
-        #[serde(default)]
-        fuel_stock: u32,
+        stock: Stock,
     },
     /// A forward dump overrun by the enemy: the dump and its stock are lost.
     DumpLost {
@@ -89,7 +90,7 @@ pub enum Event {
         /// The side that overran the hex.
         by: Side,
         hex: Hex,
-        stock: u32,
+        stock: Stock,
     },
     /// What a week without supply cost one unit.
     SupplyCost {
@@ -97,21 +98,21 @@ pub enum Event {
         side: Side,
         unit: UnitId,
         name: String,
-        water_lost: u32,
         strength_lost: u32,
     },
     /// Weekly Axis convoy tonnage delivered by sea.
     Convoy {
         turn: u32,
         tons: u32,
-        /// Share of the tonnage loaded as fuel.
+        /// How the tonnage was loaded.
+        /// `None` when the Axis has ordered nothing and nothing sailed.
         #[serde(default)]
-        fuel_percent: u8,
+        mix: Option<ConvoyMix>,
     },
-    /// The Axis player changed the fuel share of coming convoys.
+    /// The Axis player changed how coming convoys are loaded.
     ConvoyOrder {
         turn: u32,
-        fuel_percent: u8,
+        mix: ConvoyMix,
     },
     /// Fuel evaporation — CNA's signature 6% / 9%-Commonwealth detail.
     Evaporation {

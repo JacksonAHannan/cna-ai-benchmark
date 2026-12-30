@@ -24,17 +24,17 @@ implemented.
 | Engaged contact | faithful | Attacker's Engaged result locks both sides in contact; engaged units can only attack |
 | Hex movement + terrain costs | faithful | Exact §8.37 chart: full terrain set (clear/gravel, desert, rough, mountain, salt marsh, heavy vegetation, delta, swamp, escarpment) + motorized/non-motorized costs + assault-defense shifts |
 | Vehicle fuel (§49.11–49.14) | approximated | Fuel Points with per-weapon rates (§4.47–4.49): burn per 5 CP and tank capacity scale with surviving TOE; engine movement allowance per unit type stands in for vehicle CPA; guns and artillery do not burn fuel (§49.12 says they should) |
-| Fuel supply (§49.15–49.18, §54, §56) | approximated | Separate depot/dump fuel stock (8 points a ton), Axis chooses the convoy fuel share a week ahead, trucks haul 120 points each; not the in-hex physical delivery of §49.15 |
+| Fuel supply (§49.15–49.18, §54, §56) | approximated | Separate depot/dump fuel stock (8 points a ton), Axis sets the convoy fuel share a week ahead, trucks haul 120 points each; not the in-hex physical delivery of §49.15 |
 | Fuel evaporation per turn | faithful | 6% baseline / 9% Commonwealth through Aug 1941, rounded down (research-corrected §49.3); hot-weather +5% and depot-stock evaporation not modeled |
-| Italian extra water demand ("pasta rule") | faithful | +1 water for Italian battalions; waterless units can't move/attack, defend at half strength |
-| Supply: fuel/ammo/stores/water | approximated | 4 resources, per-depot stock depleted by draw, resource weights (§54.5), but supply is a player-directed priority order (no order means no supply) rather than full physical delivery; forward dumps are supported |
+| Italian pasta water (§52.6) | partial | One extra Water Point per battalion with the weekly stores; going without is reported but has no effect yet, as voluntary CPA overrun and cohesion are not modelled |
+| Supply: fuel/ammo/stores/water (§§49–52) | partial | Four separate stocks. Stores 4 per TOE point a week (HQ/engineers 1); ammo per TOE point to fire once (barrage 4, other combat 2); water per Operations Stage per infantry battalion and per other TOE point that moves or fights. No ammo: cannot attack, and surrenders if attacked. No stores: infantry lose 2%, 4%, 6%… every second week. Dry: no close assault, half defence, vehicles immobile, infantry lose a TOE point per further stage. Delivery is still weekly and by supply order rather than in-hex; Disorganization Points, half rations, anti-armour ammo and stored-water evaporation are not modelled |
 | Player-directed supply orders | approximated | Standing per-side ordered list of units; units left out go short with reason (`noOrder`, `noStock`, `noTrucks`, `outOfReach`), weekly forecast, and cost report; the opening week and new arrivals start with full stocks |
-| Forward supply dumps | approximated | A side builds a dump on one of its ground units' hexes (`buildDump`) and moves supply into it from an owned depot within haul reach (`stockDump`); dump stock persists across weeks, is reported in the observation/live view, and is destroyed when an enemy ground unit overruns the hex; capacity uses published §54.5 dump maxima summed across resource points (village 14,500, other terrain 8,500, major city unlimited), no construction-unit requirement |
-| Water sources | approximated | Oases and major cities refill water in place (§52); wells, pipelines and water-drawing CP are pending |
+| Forward supply dumps | approximated | A side builds a dump on one of its ground units' hexes (`buildDump`) and moves one commodity at a time into it from an owned depot within haul reach (`stockDump`); dump stock persists across weeks, is reported in the observation/live view, and is destroyed when an enemy ground unit overruns the hex; each commodity is capped at its §54 dump maximum, no construction-unit requirement |
+| Water sources (§52) | partial | Wells in major cities, villages, birs and oases, classified from `docs/data/map-features.md`; village and bir ports roll a weekly yield; oases also supply stores. Depletion, poisoning, pipelines, rail water and the 1 CP draw cost are not modelled |
 | Truck delivery | approximated | Standing per-side truck assignments give weekly points to formations or depot routes; truck-served units spend one point, plus one per 120 Fuel Points hauled (formation assignment before route), replenished weekly, and unassigned truck deliveries go short with `noTrucks`; no physical load or route-movement model yet |
 | Air: squadrons, refit, sorties | faithful | Squadron ready/reserve capacities (§35.23), refit table (§38.37), per-turn sorties |
 | Air: air-to-air, scramble, bombing, AA | faithful | TacAir kill table (§45.5), scramble by distance (§40.4), supply-dump bombing table (§41.5), flak bands + destroyed/aborted (§46) |
-| Naval: convoy tonnage + lanes | approximated | Monthly tonnage chart (§56.4–5) arrives weekly and is shared across ports by capacity; port capacity and efficiency damage/recovery use §55.3, but cargo mix, lane interdiction and shipping losses are not modelled |
+| Naval: convoy tonnage + lanes | approximated | The §56.4–5 tonnage arrives each Game-Turn, loaded to the Axis order of fuel, ammo and stores (nothing sails without one), split between ports by capacity and accumulating there; port efficiency follows §55.3. Lane and port choice, interdiction and shipping losses are not modelled |
 | Rear-area reinforcements on schedule | faithful | Reinforcement schedule is scenario data |
 | Fog-of-war: side intel + detection + air recon | faithful | Per-role *observation partition*; one Agent per side acts for all roles |
 | Team play (5v5) | faithful | Five roles per side (`Role::controls`), role-scoped observations, `run_streaming_team` loop |
@@ -47,7 +47,7 @@ implemented.
 | Subsystem | Status |
 |---|---|
 | Full ~1,800-counter roster and 9.5-ft map | faithful (full map loaded — 7,010/7,010 hexes — + playable `compass_scenario`; OB 1,162 named counters reconciled; non-combat markers remain as low-value refinement) |
-| Physical truck/dump/well/pipeline delivery | partial (priority supply orders, per-depot stock, water sources, truck assignments and forward dumps done; convoy cargo mix, wells and pipeline construction pending) |
+| Physical truck/dump/well/pipeline delivery | partial (priority supply orders, per-depot stock, water sources, truck assignments and forward dumps done; in-hex consumption, truck cargo and movement, wells and pipeline construction pending) |
 | Dynamic morale check (§17.4 disorganization table) | pending (static per-unit morale −3..+3; shift = difference is wired) |
 | Per-role *agents* (5v5 Elo) | partial (role partition + team loop + `--teams` done; per-role Elo round-robin config pending) |
 | Client-side WASM engine for interactive replay | pending (Phase 1 = server-authoritative spectator) |
@@ -82,9 +82,9 @@ implemented.
 - **Scenario rosters**: real formation names (e.g. 7th Armoured, Afrika Korps) at reduced counter
   counts; published OB ratings are aggregated onto one counter per formation. The nine unresolved
   names above use peer TOE averages on the ground and aircraft counts for the two air groups.
-- **Tonnage units**: convoys convert the monthly chart tonnage to weekly supply points (1 point ≈ 1 ton)
-  by dividing by four weeks to a month; there is no ÷500 scale. Full-map port capacities use the
-  published §55.3 per-stage tonnage multiplied by the three Operations Stages in a week.
+- **Tonnage**: the monthly chart gives tons per Game-Turn, converted to points at the §54.5 weights. Full-map
+  port capacities use the published §55.3 per-stage tonnage multiplied by three Operations Stages. A
+  Commonwealth port has unlimited supplies but that tonnage limits what moves through it in a week.
 - **Supply orders**: the printed game delivers supply physically from dumps, trucks, rail and aircraft.
   The engine's standing unit priority order is an abstraction: unlisted units go short, and depot
   reach is a truck-CP haul budget rather than a full route plan.
@@ -94,6 +94,6 @@ implemented.
   pool automatically.
 - **Forward supply dumps**: a player-built dump is an abstraction of the printed dump counters and
   construction rules. `buildDump` places one on an own ground unit's hex at the §54.5 terrain capacity
-  (ammo/stores/water summed into one stock; fuel is held separately, up to its own §54 maximum); `stockDump` moves
-  supply into it from an owned depot within the side's haul reach; enemy ground overrun destroys the
+  (ammo, fuel, stores and water each up to its own §54 maximum); `stockDump` moves
+  one of them into it from an owned depot within the side's haul reach; enemy ground overrun destroys the
   dump and its stock, and the loss is reported in the digest and live view.

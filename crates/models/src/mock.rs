@@ -178,6 +178,17 @@ fn decide(obs: &Observation, failed: &HashSet<(UnitId, Hex)>) -> Action {
         }
     }
 
+    // Nothing sails for the Axis until it orders a convoy.
+    if may_order_supply && obs.viewer == cna_engine::Side::Axis && obs.supply.convoy_mix.is_none() {
+        return Action::ConvoyOrder {
+            mix: cna_engine::supply::ConvoyMix {
+                ammo_percent: 20,
+                fuel_percent: 40,
+                stores_percent: 40,
+            },
+        };
+    }
+
     // 0b. A forward dump gives the side a stocked field depot the live view can
     // show: build one near an owned port when none exists, then stock it once.
     let own_dumps: Vec<&cna_engine::DepotStockView> = obs
@@ -213,24 +224,25 @@ fn decide(obs: &Observation, failed: &HashSet<(UnitId, Hex)>) -> Action {
             return Action::BuildDump { unit: unit.id };
         }
     } else if may_order_supply {
-        if let Some(dump) = own_dumps.iter().find(|depot| depot.stock == 0) {
+        if let Some(dump) = own_dumps.iter().find(|depot| depot.stock.stores == 0) {
             if let Some(source) = obs
                 .supply
                 .depots
                 .iter()
-                .filter(|depot| !depot.forward && depot.stock > 0)
+                .filter(|depot| !depot.forward && depot.stock.stores > 0)
                 .min_by_key(|depot| depot.hex.distance(dump.hex))
             {
                 let points = source
                     .stock
-                    .min(dump.capacity.saturating_sub(dump.stock))
+                    .stores
+                    .min(dump.capacity.stores.saturating_sub(dump.stock.stores))
                     .min(10);
                 if points > 0 {
                     return Action::StockDump {
                         from: source.hex,
                         to: dump.hex,
                         points,
-                        fuel: false,
+                        resource: cna_engine::supply::Resource::Stores,
                     };
                 }
             }

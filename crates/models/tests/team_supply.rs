@@ -175,7 +175,7 @@ async fn non_cinc_roles_are_refused_the_supply_order() {
                     from: Hex { q: 0, r: 0 },
                     to: Hex { q: 1, r: 1 },
                     points: 1,
-                    fuel: false,
+                    resource: Default::default(),
                 },
                 Action::EndTurn,
             ],
